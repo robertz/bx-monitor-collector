@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/.env
+**/.env.*
+**/*.log
+web/dist
+server/testbox
+server/boxlang_modules
+server/data
+server/tests/results

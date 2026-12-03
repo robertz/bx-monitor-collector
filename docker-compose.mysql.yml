@@ -1,0 +1,56 @@
+# The collector with MySQL instead of SQLite, for when you'd rather it live
+# beside your other databases.
+#
+#   cp .env.example .env     # set the three required values and MONITOR_DB_PASSWORD
+#   docker compose -f docker-compose.mysql.yml up -d
+#
+# This file brings its own MySQL. To use one you already run, drop the mysql
+# service and depends_on, and point MONITOR_DB_HOST (and _PORT, _NAME, _USER)
+# at it; the database must exist, and the collector creates its tables.
+# MariaDB works the same way: MONITOR_DB_DRIVER stays mysql.
+
+services:
+  collector:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MONITOR_API_KEYS: ${MONITOR_API_KEYS:?Set MONITOR_API_KEYS in .env (see .env.example)}
+      MONITOR_ADMIN_USER: ${MONITOR_ADMIN_USER:?Set MONITOR_ADMIN_USER in .env (see .env.example)}
+      MONITOR_ADMIN_PASSWORD: ${MONITOR_ADMIN_PASSWORD:?Set MONITOR_ADMIN_PASSWORD in .env (see .env.example)}
+      PORT: "8080"
+      MONITOR_DB_DRIVER: mysql
+      MONITOR_DB_HOST: mysql
+      MONITOR_DB_PORT: "3306"
+      MONITOR_DB_NAME: bxmonitor
+      MONITOR_DB_USER: bxmonitor
+      MONITOR_DB_PASSWORD: ${MONITOR_DB_PASSWORD:?Set MONITOR_DB_PASSWORD in .env (see .env.example)}
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: bxmonitor
+      MYSQL_USER: bxmonitor
+      MYSQL_PASSWORD: ${MONITOR_DB_PASSWORD:?Set MONITOR_DB_PASSWORD in .env (see .env.example)}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u bxmonitor -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+volumes:
+  mysql:

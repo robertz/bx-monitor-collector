@@ -1,0 +1,173 @@
+# bx-monitor-collector
+
+A self-hosted collector and dashboard for BoxLang servers running the `bx-monitor` module. Servers push register, heartbeat and error payloads to it; it stores them and shows every server on one page: which are up, which have gone quiet, their heap, their request timings and their errors.
+
+You run it yourself. It makes no outbound requests and reports to nobody. It is one container with one volume (SQLite), or it can use a MySQL or MariaDB you already run.
+
+## Quick start
+
+You need Docker with Compose.
+
+```bash
+git clone <this repository> bx-monitor-collector
+cd bx-monitor-collector
+cp .env.example .env
+```
+
+Open `.env` and set the three required values:
+
+```ini
+MONITOR_API_KEYS=<a long random string; `openssl rand -hex 32` makes one>
+MONITOR_ADMIN_USER=admin
+MONITOR_ADMIN_PASSWORD=<a password for the dashboard>
+```
+
+Then start it:
+
+```bash
+docker compose up -d
+```
+
+Open <http://localhost:8080> and log in with the admin username and password. The first start builds the image, which takes a minute or two; after that it starts in a few seconds.
+
+The collector refuses to start without an API key and an admin login. It never runs open.
+
+### See it with sample data
+
+The dashboard is empty until a server registers. To fill it with seven pretend servers:
+
+```bash
+docker compose exec collector boxlang scripts/fake-agent.bxs
+```
+
+Leave it running and watch the dashboard. Most servers stay online, one reports a degraded check and errors, one skips heartbeats (in and out of `stale`), one deregisters (`stopped`) and one goes silent (`stale` after a minute, `lost` after two and a half). Stop it with Ctrl+C.
+
+To see every state within half a minute, set `MONITOR_HEARTBEAT_INTERVAL_SEC=5` in `.env` and run `docker compose up -d` again before starting the fake agent. Set it back afterwards: real servers are told to use whatever interval is set here.
+
+### Without Compose
+
+```bash
+docker build -t bx-monitor-collector .
+docker run -d --name bx-monitor-collector -p 8080:8080 -v bx-monitor-data:/data \
+  -e MONITOR_API_KEYS=<key> -e MONITOR_ADMIN_USER=admin -e MONITOR_ADMIN_PASSWORD=<password> \
+  bx-monitor-collector
+```
+
+### With MySQL or MariaDB
+
+SQLite is the default and is enough for dozens of servers. To use MySQL instead, also set `MONITOR_DB_PASSWORD` in `.env`, then:
+
+```bash
+docker compose -f docker-compose.mysql.yml up -d
+```
+
+That file starts its own MySQL 8.4. To use a database server you already run, remove its `mysql` service and set `MONITOR_DB_HOST`, `MONITOR_DB_PORT`, `MONITOR_DB_NAME` and `MONITOR_DB_USER` on the collector. The database must exist; the collector creates its tables on start. For MariaDB the driver setting is still `mysql`.
+
+## Pointing servers at it
+
+Install the `bx-monitor` module on a BoxLang server and give it:
+
+- the collector's address, for example `https://monitor.example.com`
+- one of the keys in `MONITOR_API_KEYS`
+
+The server registers when it starts and heartbeats at the interval the collector tells it. Everything it sends is described in [docs/PROTOCOL.md](docs/PROTOCOL.md), which is all you need to write your own emitter or your own collector.
+
+## Settings
+
+All settings are environment variables. `.env.example` lists them with comments.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MONITOR_API_KEYS` | none, required | Keys agents send as `Authorization: Bearer <key>`. Comma-separated for more than one. |
+| `MONITOR_ADMIN_USER` | none, required | The dashboard's only username. |
+| `MONITOR_ADMIN_PASSWORD` | none, required | Its password. Hashed in memory at start; never stored. |
+| `PORT` | `8080` | Port the collector listens on. Compose fixes it at 8080 inside the container; change the published port in the compose file. |
+| `MONITOR_TRUST_PROXY` | `0` | Number of reverse proxies in front. Set `1` behind nginx, Caddy or a Cloudflare Tunnel. |
+| `MONITOR_DB_DRIVER` | `sqlite` | `sqlite` or `mysql` (also MariaDB). |
+| `MONITOR_DB_PATH` | `/data/monitor.db` in Docker | SQLite database file. |
+| `MONITOR_DB_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` | `127.0.0.1`, `3306`, `bxmonitor`, `root`, empty | MySQL connection. |
+| `MONITOR_HEARTBEAT_INTERVAL_SEC` | `30` | Interval agents are told to heartbeat at. `stale` and `lost` are 2× and 5× this. |
+| `HEARTBEAT_RETENTION_DAYS` | `7` | Heartbeats older than this are deleted. |
+| `ERROR_RETENTION_DAYS` | `30` | Error samples older than this, and error groups not seen for this long, are deleted. |
+| `MONITOR_ERROR_SAMPLES` | `20` | Samples (stack trace and context) kept per error group. The count keeps every occurrence. |
+| `MONITOR_MAX_BODY_BYTES` | `1048576` | Largest request body accepted. Larger is answered `413`. |
+| `MONITOR_SESSION_DAYS` | `30` | How long a dashboard login lasts. |
+| `MONITOR_MAX_LOGIN_ATTEMPTS` | `10` | Login attempts allowed per address in 15 minutes. |
+| `MONITOR_REQUEST_LOG` | `access` | `access` (a line per request), `json`, or `false`. |
+| `MONITOR_ENV` | `production` | `development` puts real error messages in `500` responses. |
+
+Retention matters: ten servers at a 30-second interval write about 29,000 heartbeat rows a day. The prune runs when the collector starts and every hour after.
+
+## Behind a reverse proxy or Cloudflare Tunnel
+
+The collector speaks plain HTTP. Put TLS in front of it with a reverse proxy or a tunnel, and set `MONITOR_TRUST_PROXY=1` so that the session cookie is marked `Secure` and the login rate limit sees each visitor's own address.
+
+The two halves have different audiences, and you can expose them separately:
+
+| Path | Who needs it | Protected by |
+|---|---|---|
+| `/api/v1/*` | Your servers' agents | API key |
+| `/health` | Your proxy's health check | nothing; answers `ok` |
+| everything else (`/`, `/assets/*`, `/api/ui/*`) | You, in a browser | admin login |
+
+Only `/api/v1/*` has to be reachable by agents. If your servers reach the collector over the internet, publish just that path and keep the dashboard on your private network or VPN. With a Cloudflare Tunnel, route the public hostname's `/api/v1/*` to the collector and either leave the rest unrouted or put it behind Cloudflare Access. With nginx:
+
+```nginx
+location /api/v1/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 1m;
+}
+```
+
+Keep the proxy's body limit at or above `MONITOR_MAX_BODY_BYTES`, or the proxy answers `413` before the collector can.
+
+## Data and backups
+
+With SQLite everything is in the `/data` volume: `monitor.db` and its `-wal` and `-shm` files. Stop the collector before copying them, so the copy is consistent:
+
+```bash
+docker compose stop
+docker compose cp collector:/data ./bx-monitor-backup
+docker compose start
+```
+
+Heartbeats sent while it is stopped are lost; servers show as `stale` or `lost` until their next one arrives.
+
+Wiping the database is safe: each agent gets `409` on its next heartbeat, registers again, and reappears.
+
+## Development
+
+The layout follows the other BoxExpress projects: `server/` is the BoxLang app (BoxExpress), `web/` is the React dashboard (Vite).
+
+```bash
+# once
+cd server
+install-bx-module boxlang-express bx-sqlite bx-mysql bx-password-encrypt --local
+box install                       # TestBox
+cp ../.env.example .env           # set the three required values; MONITOR_ENV=development helps
+cd ../web && npm install
+
+# run
+cd server && ./start.sh           # API on :8080, SQLite at server/data/monitor.db
+cd web && npm run dev             # dashboard on :5173, proxying /api to :8080
+cd server && boxlang scripts/fake-agent.bxs
+```
+
+Tests:
+
+```bash
+cd server
+boxlang run-tests.bxs                                             # SQLite
+MONITOR_TEST_DRIVER=mysql MONITOR_TEST_DB_PASSWORD=... boxlang run-tests.bxs   # MySQL, database bxmonitor_test
+```
+
+Or in the production image: `docker build --target test -t bx-monitor-collector-test . && docker run --rm bx-monitor-collector-test`.
+
+Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server/migrations/mysql/`, applied at start. A change needs the same number in both folders.
+
+## Not in v1
+
+Alerting and notifications, more than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, multi-tenancy, and removing a server from the dashboard.

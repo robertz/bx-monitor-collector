@@ -1,0 +1,32 @@
+# The collector with SQLite: one container, one volume.
+#
+#   cp .env.example .env     # then set the three required values
+#   docker compose up -d
+#
+# The dashboard and the ingest API are both on http://localhost:8080.
+
+services:
+  collector:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # required: compose stops here, saying which, if one is missing
+      MONITOR_API_KEYS: ${MONITOR_API_KEYS:?Set MONITOR_API_KEYS in .env (see .env.example)}
+      MONITOR_ADMIN_USER: ${MONITOR_ADMIN_USER:?Set MONITOR_ADMIN_USER in .env (see .env.example)}
+      MONITOR_ADMIN_PASSWORD: ${MONITOR_ADMIN_PASSWORD:?Set MONITOR_ADMIN_PASSWORD in .env (see .env.example)}
+      # inside the container these are fixed, whatever .env says
+      PORT: "8080"
+      MONITOR_DB_DRIVER: sqlite
+      MONITOR_DB_PATH: /data/monitor.db
+    volumes:
+      - data:/data
+
+volumes:
+  data:
