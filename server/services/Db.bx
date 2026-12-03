@@ -1,0 +1,52 @@
+/**
+ * Runs queries against one datasource, an inline struct Bootstrap builds from
+ * the settings (BoxLang pools inline datasources by their config). `dialect`
+ * is "sqlite" or "mysql": the queries are the same for both, and only the
+ * migrations and the few places that ask differ.
+ */
+class {
+
+	property name="datasource";
+	property name="dialect" type="string";
+
+	function init( required datasource, required string dialect ) {
+		variables.datasource = arguments.datasource
+		variables.dialect    = arguments.dialect
+		return this
+	}
+
+	string function getDialect() {
+		return variables.dialect
+	}
+
+	/** Rows as an array of structs. A NULL column reads as "". */
+	array function rows( required string sql, any params = [] ) {
+		return queryExecute( arguments.sql, arguments.params, { datasource: variables.datasource, returnType: "array" } )
+	}
+
+	/** The first row, or an empty struct. */
+	struct function row( required string sql, any params = [] ) {
+		var found = rows( arguments.sql, arguments.params )
+		return found.len() ? found[ 1 ] : {}
+	}
+
+	/** For INSERT/UPDATE/DELETE: the result, with recordCount and generatedKey. */
+	function execute( required string sql, any params = [] ) {
+		var result = {}
+		queryExecute( arguments.sql, arguments.params, { datasource: variables.datasource, result: "result" } )
+		return result
+	}
+
+	/**
+	 * Runs work() with its statements as one transaction: all of them happen, or
+	 * (when it throws) none do. Called inside another, it joins that one.
+	 */
+	function inTransaction( required function work ) {
+		var result = ""
+		transaction {
+			result = arguments.work() ?: ""
+		}
+		return result
+	}
+
+}

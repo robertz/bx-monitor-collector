@@ -1,0 +1,142 @@
+import services.ApiError;
+
+/**
+ * Builds the BoxExpress app. server.bxs listens; the specs build the same app.
+ *
+ *   /health           open: "ok"
+ *   /api/health       open: the database answers, and the schema version
+ *   /api/v1/*         the ingest API: an API key (Authorization: Bearer)
+ *   /api/ui/*         the dashboard's API: session + CSRF, then the admin login
+ *   everything else   the built dashboard (web/dist), index.html as the SPA fallback
+ *
+ * Only /api/v1/* has to be reachable by agents; the rest can stay private.
+ */
+class {
+
+	static string function contentSecurityPolicy() {
+		return [
+			"default-src 'self'",
+			"script-src 'self'",
+			"style-src 'self'",
+			"img-src 'self' data:",
+			"connect-src 'self'",
+			"font-src 'self'",
+			"object-src 'none'",
+			"base-uri 'none'",
+			"form-action 'self'",
+			"frame-ancestors 'none'"
+		].toList( "; " )
+	}
+
+	static function build( required struct svc ) {
+		var settings = arguments.svc.settings
+		var app      = boxExpress()
+		app.set( "log", logSetting( settings.server.requestLog ) )
+		app.set( "env", settings.server.environment )
+		if ( settings.server.trustProxy > 0 ) {
+			// otherwise every request has the proxy's address (one login rate limit for everyone) and looks like plain HTTP
+			app.set( "trust proxy", settings.server.trustProxy )
+		}
+		// 413 before any handler, for a body that declares or reaches more than this
+		app.set( "maxBodySize", settings.server.maxBodyBytes )
+		app.set( "requestTimeoutMs", 30000 )
+		app.use( boxExpressHelmet( { contentSecurityPolicy: contentSecurityPolicy(), frameOptions: "DENY" } ) )
+
+		app.get( "/health", ( req, res ) => res.send( "ok" ) )
+
+		var db       = arguments.svc.db
+		var migrator = arguments.svc.migrator
+		app.get( "/api/health", ( req, res ) => {
+			try {
+				res.json( { status: "ok", database: db.getDialect(), schemaVersion: migrator.currentVersion() } )
+			} catch ( any e ) {
+				res.status( 503 ).json( { status: "error", error: true, code: "unavailable", message: "Database unavailable" } )
+			}
+		} )
+
+		var ingest = boxExpressRouter()
+		IngestRoutes::register( ingest, arguments.svc )
+		app.use( "/api/v1", ingest )
+
+		var sessions = boxExpressSession( {
+			name              : "bxmonitor.sid",
+			maxAge            : settings.admin.sessionDays * 86400,
+			store             : arguments.svc.sessions,
+			resave            : false,
+			saveUninitialized : false,
+			// Secure whenever the request came over HTTPS, which behind a proxy means MONITOR_TRUST_PROXY is set
+			secure            : "auto",
+			sameSite          : "Lax"
+		} )
+		var ui = boxExpressRouter()
+		ui.use( sessions, boxExpressJSON(), boxExpressCsrf() )
+		UiRoutes::registerAuth( ui, arguments.svc )
+		ui.use( UiRoutes::requireLogin( arguments.svc.auth ) )
+		UiRoutes::register( ui, arguments.svc )
+		app.use( "/api/ui", ui )
+
+		app.all( "/api/*", ( req, res ) => {
+			ApiError::notFound( "No such endpoint: #req.method# #req.path#" )
+		} )
+
+		serveWebApp( app, webRootOf( settings ) )
+
+		app.use( errorHandler( settings.server.environment == "development" ) )
+		return app
+	}
+
+	/** MONITOR_REQUEST_LOG: "access" or "json" (one line per request answered), or false for none. */
+	private static function logSetting( required string value ) {
+		var mode = lcase( trim( arguments.value ) )
+		if ( compare( mode, "false" ) == 0 || compare( mode, "0" ) == 0 || compare( mode, "off" ) == 0 ) {
+			return false
+		}
+		return compare( mode, "json" ) == 0 ? "json" : "access"
+	}
+
+	private static string function webRootOf( required struct settings ) {
+		return len( arguments.settings.server.webRoot ) ? arguments.settings.server.webRoot : expandPath( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../web/dist" )
+	}
+
+	/**
+	 * Vite puts content-hashed files in /assets, so those can be cached for a
+	 * year; index.html must not be, or an upgrade is invisible until it expires.
+	 * In development Vite serves the dashboard itself and this directory may not exist.
+	 */
+	private static void function serveWebApp( required app, required string webRoot ) {
+		var indexFile = arguments.webRoot & "/index.html"
+		if ( !fileExists( indexFile ) ) {
+			println( "[web] #arguments.webRoot# has no build; run `npm run build` in web/ (or use the Vite dev server)" )
+			return
+		}
+		var sendIndex = ( req, res ) => {
+			res.set( "Cache-Control", "no-cache" ).sendFile( indexFile )
+		}
+		arguments.app.get( "/", sendIndex )
+		arguments.app.get( "/index.html", sendIndex )
+		arguments.app.use( "/assets", boxExpressStatic( arguments.webRoot & "/assets", { maxAge: 31536000 } ) )
+		arguments.app.use( boxExpressStatic( arguments.webRoot, { maxAge: 0 } ) )
+		arguments.app.get( "/*", sendIndex )
+	}
+
+	/** Every error leaves as { error: true, code, message }, the same shape BoxExpress's own 400/403/413 responses use. */
+	private static function errorHandler( required boolean development ) {
+		var showInternals = arguments.development
+		return ( err, req, res, next ) => {
+			var type    = err.type ?: ""
+			var status  = ApiError::statusFor( type )
+			var message = err.message ?: "Error"
+			var payload = { error: true, code: ApiError::codeFor( status ), message: message }
+
+			if ( status == 426 && len( err.extendedInfo ?: "" ) && isJSON( err.extendedInfo ) ) {
+				payload.append( jsonDeserialize( err.extendedInfo ) )
+			}
+			if ( status == 500 ) {
+				println( "[api] #req.method# #req.path# failed: #type# #message#" )
+				payload.message = showInternals ? message : "Internal Server Error"
+			}
+			res.status( status ).json( payload )
+		}
+	}
+
+}

@@ -1,0 +1,98 @@
+/**
+ * Applies numbered SQL files (001_name.sql, 002_name.sql, ...) in order and
+ * records each in SchemaVersion. The files live in migrations/<dialect>/:
+ * the same numbers and the same schema in each, written for that database.
+ *
+ * SQLite's DDL is transactional, so a file there applies whole or not at all.
+ * MySQL commits DDL implicitly, so a file that stopped partway can simply run
+ * again: a statement whose change is already there is skipped (ALREADY_DONE).
+ */
+class {
+
+	property name="db";
+	property name="directory" type="string";
+	property name="clock";
+
+	static {
+		// MySQL's errors for a column, index, key or table that's already there (1060, 1061, 1050, 1826)
+		ALREADY_DONE = "^(Duplicate column name|Duplicate key name|Table '[^']+' already exists|Duplicate foreign key constraint name)"
+	}
+
+	function init( required db, required string directory, required clock ) {
+		variables.db        = arguments.db
+		variables.directory = arguments.directory & "/" & arguments.db.getDialect()
+		variables.clock     = arguments.clock
+		return this
+	}
+
+	array function run() {
+		variables.db.execute( "CREATE TABLE IF NOT EXISTS SchemaVersion ( Version INT NOT NULL PRIMARY KEY, AppliedAt BIGINT NOT NULL )" )
+		var current = currentVersion()
+		var applied = []
+
+		for ( var migration in pending( current ) ) {
+			var statements = splitStatements( fileRead( migration.path ) )
+			if ( variables.db.getDialect() == "sqlite" ) {
+				applyWhole( migration, statements )
+			} else {
+				applyResumable( migration, statements )
+			}
+			applied.append( migration.name )
+		}
+		return applied
+	}
+
+	numeric function currentVersion() {
+		return variables.db.row( "SELECT COALESCE( MAX( Version ), 0 ) AS V FROM SchemaVersion" ).V
+	}
+
+	private void function applyWhole( required struct migration, required array statements ) {
+		var db    = variables.db
+		var clock = variables.clock
+		var m     = arguments.migration
+		var all   = arguments.statements
+		db.inTransaction( () => {
+			for ( var statement in all ) {
+				db.execute( statement )
+			}
+			db.execute( "INSERT INTO SchemaVersion ( Version, AppliedAt ) VALUES ( ?, ? )", [ m.version, clock.now() ] )
+		} )
+	}
+
+	private void function applyResumable( required struct migration, required array statements ) {
+		for ( var statement in arguments.statements ) {
+			try {
+				variables.db.execute( statement )
+			} catch ( database e ) {
+				if ( !reFind( static.ALREADY_DONE, e.message ) ) {
+					rethrow;
+				}
+				println( "[migrate] #arguments.migration.name#: #e.message#, so that statement already ran; skipped" )
+			}
+		}
+		variables.db.execute( "INSERT INTO SchemaVersion ( Version, AppliedAt ) VALUES ( ?, ? )", [ arguments.migration.version, variables.clock.now() ] )
+	}
+
+	private array function pending( required numeric current ) {
+		var directory = variables.directory
+		return directoryList( directory, false, "name", "*.sql", "name" )
+			.filter( ( name ) => reFind( "^\d+_", name ) )
+			.map( ( name ) => {
+				return { name: name, version: val( listFirst( name, "_" ) ), path: directory & "/" & name }
+			} )
+			.filter( ( m ) => m.version > current )
+			.sort( ( a, b ) => a.version - b.version )
+	}
+
+	/**
+	 * Splits on semicolons that end a line. Good enough for hand-written
+	 * migrations; a semicolon inside a string literal at end of line would break it.
+	 */
+	private array function splitStatements( required string sqlText ) {
+		var pieces = createObject( "java", "java.util.regex.Pattern" ).compile( ";\s*(\r?\n|$)" ).split( arguments.sqlText )
+		return arrayNew( 1 ).append( pieces, true )
+			.map( ( s ) => trim( reReplace( s, "(?m)^--[^\n]*\n?", "", "all" ) ) )
+			.filter( ( s ) => len( s ) )
+	}
+
+}

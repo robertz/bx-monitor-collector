@@ -1,0 +1,141 @@
+import services.Status;
+import services.Values;
+
+/** The Servers table: one row per agent, found by the agentId it registered with. */
+class {
+
+	property name="db";
+
+	function init( required db ) {
+		variables.db = arguments.db
+		return this
+	}
+
+	struct function findByAgentId( required string agentId ) {
+		return variables.db.row( "SELECT * FROM Servers WHERE AgentId = ?", [ lcase( arguments.agentId ) ] )
+	}
+
+	struct function find( required string id ) {
+		return variables.db.row(
+			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms, h.Checks
+			FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId
+			WHERE s.Id = ?",
+			[ arguments.id ]
+		)
+	}
+
+	/** Every server with its latest heartbeat's numbers beside it. */
+	array function list() {
+		return variables.db.rows(
+			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms
+			FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId
+			ORDER BY s.Name, s.Id"
+		)
+	}
+
+	/**
+	 * Registers an agent: a new row the first time, the same row brought up to
+	 * date after that. Either way it is no longer stopped. Returns the row's Id.
+	 */
+	string function register( required struct info, required numeric now ) {
+		var existing = findByAgentId( arguments.info.agentId )
+		if ( existing.isEmpty() ) {
+			try {
+				return create( arguments.info, arguments.now )
+			} catch ( database e ) {
+				// the same agent registering twice at once: the other request made the row
+				existing = findByAgentId( arguments.info.agentId )
+				if ( existing.isEmpty() ) {
+					rethrow;
+				}
+			}
+		}
+		variables.db.execute(
+			"UPDATE Servers SET Name = ?, Environment = ?, Tags = ?, Host = ?, BoxlangVersion = ?, JavaVersion = ?, Os = ?, RuntimeType = ?,
+				Modules = ?, AgentVersion = ?, StartedAt = ?, RegisteredAt = ?, StoppedAt = NULL, StopReason = NULL, HeartbeatIntervalSec = ?
+			WHERE Id = ?",
+			fields( arguments.info, arguments.now ).append( existing.Id )
+		)
+		return existing.Id
+	}
+
+	private string function create( required struct info, required numeric now ) {
+		var id = lcase( createObject( "java", "java.util.UUID" ).randomUUID().toString() )
+		variables.db.execute(
+			"INSERT INTO Servers ( Name, Environment, Tags, Host, BoxlangVersion, JavaVersion, Os, RuntimeType, Modules, AgentVersion,
+				StartedAt, RegisteredAt, HeartbeatIntervalSec, Id, AgentId )
+			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+			fields( arguments.info, arguments.now ).append( id ).append( lcase( arguments.info.agentId ) )
+		)
+		return id
+	}
+
+	private array function fields( required struct info, required numeric now ) {
+		return [
+			arguments.info.name,
+			arguments.info.environment,
+			jsonSerialize( arguments.info.tags ),
+			arguments.info.host,
+			arguments.info.boxlangVersion,
+			arguments.info.javaVersion,
+			arguments.info.os,
+			arguments.info.runtimeType,
+			jsonSerialize( arguments.info.modules ),
+			arguments.info.agentVersion,
+			Values::nullable( arguments.info.startedAt, "bigint" ),
+			arguments.now,
+			arguments.info.heartbeatIntervalSec
+		]
+	}
+
+	void function heartbeat( required string id, required numeric heartbeatId, required string reportedStatus, any uptimeSec, required numeric now ) {
+		variables.db.execute(
+			"UPDATE Servers SET LastHeartbeatAt = ?, LastHeartbeatId = ?, LastReportedStatus = ?, UptimeSec = ?, StoppedAt = NULL, StopReason = NULL WHERE Id = ?",
+			[ arguments.now, arguments.heartbeatId, arguments.reportedStatus, Values::nullable( arguments.uptimeSec, "bigint" ), arguments.id ]
+		)
+	}
+
+	void function stop( required string id, required string reason, required numeric now ) {
+		variables.db.execute( "UPDATE Servers SET StoppedAt = ?, StopReason = ? WHERE Id = ?", [ arguments.now, arguments.reason, arguments.id ] )
+	}
+
+	/** A row as the dashboard gets it. */
+	static struct function view( required struct row, required numeric now, numeric errors24h = 0 ) {
+		var r     = arguments.row
+		var state = Status::compute( r, arguments.now )
+		return {
+			id                   : r.Id,
+			agentId              : r.AgentId,
+			name                 : r.Name,
+			environment          : r.Environment,
+			tags                 : Values::json( r.Tags, [] ),
+			host                 : r.Host,
+			state                : state,
+			reportedStatus       : Values::stringOrNull( r.LastReportedStatus ),
+			runtime              : { boxlangVersion: r.BoxlangVersion, javaVersion: r.JavaVersion, os: r.Os, runtimeType: r.RuntimeType },
+			modules              : Values::json( r.Modules, [] ),
+			agentVersion         : r.AgentVersion,
+			startedAt            : Values::numberOrNull( r.StartedAt ),
+			registeredAt         : r.RegisteredAt,
+			lastHeartbeatAt      : Values::numberOrNull( r.LastHeartbeatAt ),
+			lastSeenAt           : max( len( r.LastHeartbeatAt ) ? r.LastHeartbeatAt : 0, r.RegisteredAt ),
+			stoppedAt            : Values::numberOrNull( r.StoppedAt ),
+			stopReason           : Values::stringOrNull( r.StopReason ),
+			uptimeSec            : Values::numberOrNull( r.UptimeSec ),
+			heartbeatIntervalSec : r.HeartbeatIntervalSec,
+			errors24h            : arguments.errors24h,
+			latest               : {
+				heapUsed          : Values::numberOrNull( r.HeapUsed ?: "" ),
+				heapMax           : Values::numberOrNull( r.HeapMax ?: "" ),
+				nonHeapUsed       : Values::numberOrNull( r.NonHeapUsed ?: "" ),
+				threadCount       : Values::numberOrNull( r.ThreadCount ?: "" ),
+				cpuLoad           : Values::numberOrNull( r.CpuLoad ?: "" ),
+				requestCount      : Values::numberOrNull( r.RequestCount ?: "" ),
+				requestErrorCount : Values::numberOrNull( r.RequestErrorCount ?: "" ),
+				p50Ms             : Values::numberOrNull( r.P50Ms ?: "" ),
+				p95Ms             : Values::numberOrNull( r.P95Ms ?: "" )
+			}
+		}
+	}
+
+}

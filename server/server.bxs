@@ -1,0 +1,37 @@
+/**
+ * boxlang server.bxs   (run from the server/ directory)
+ */
+import services.Bootstrap;
+import routes.Api;
+
+settings = Bootstrap::loadSettings()
+
+// never open: no API keys or no admin login stops it here, with what to set
+startupProblems = Bootstrap::problems( settings )
+if ( startupProblems.len() ) {
+	println( "bx-monitor-collector can't start:" )
+	startupProblems.each( ( problem ) => println( "  - " & problem ) )
+	println( "See .env.example (or the README's environment table) for every setting." )
+	createObject( "java", "java.lang.System" ).exit( 1 )
+}
+
+svc = Bootstrap::build( settings )
+
+applied = svc.migrator.run()
+if ( applied.len() ) {
+	println( "Applied migrations: #applied.toList( ', ' )#" )
+}
+
+app = Api::build( svc )
+
+// at start and every hour: it only deletes what's already past retention, so a restart never skips a day's prune
+app.schedule( 60 * 60 * 1000, () => {
+	var pruned = svc.retention.prune()
+	if ( pruned.heartbeats || pruned.errors ) {
+		println( "[retention] removed #pruned.heartbeats# heartbeats and #pruned.errors# error rows past retention" )
+	}
+}, { name: "retention", immediate: true } )
+
+app.listen( settings.server.port, ( port ) => {
+	println( "bx-monitor-collector listening on http://localhost:#port# (#settings.database.driver#, #settings.ingest.apiKeys.len()# API key#settings.ingest.apiKeys.len() == 1 ? '' : 's'#)" )
+} )

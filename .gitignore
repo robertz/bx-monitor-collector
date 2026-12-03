@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+server/testbox/
+server/boxlang_modules/
+server/data/
+server/tests/results/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

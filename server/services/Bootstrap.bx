@@ -1,0 +1,163 @@
+/**
+ * Loads settings and wires the services together. Shared by server.bxs, the
+ * scripts and the tests so they all build the same object graph.
+ */
+class {
+
+	static {
+		ROOT = expandPath( getDirectoryFromPath( getCurrentTemplatePath() ) & ".." )
+	}
+
+	/**
+	 * Settings come from environment variables; locally, BoxLang reads
+	 * server/.env when started from server/. See .env.example for every
+	 * variable. `overrides` is deep-merged on top (the tests use it).
+	 */
+	static struct function loadSettings( struct overrides = {} ) {
+		var environment = lcase( setting( "MONITOR_ENV", "production" ) )
+		var settings = {
+			server : {
+				port         : int( setting( "PORT", 8080 ) ),
+				environment  : environment,
+				requestLog   : setting( "MONITOR_REQUEST_LOG", "access" ),
+				webRoot      : setting( "WEB_ROOT", "" ),
+				// how many proxies sit in front (0: none). With one, req.ip and req.secure come from its X-Forwarded-* headers
+				trustProxy   : int( setting( "MONITOR_TRUST_PROXY", 0 ) ),
+				maxBodyBytes : int( setting( "MONITOR_MAX_BODY_BYTES", 1048576 ) )
+			},
+			database : {
+				driver   : lcase( setting( "MONITOR_DB_DRIVER", "sqlite" ) ),
+				// sqlite
+				path     : setting( "MONITOR_DB_PATH", static.ROOT & "/data/monitor.db" ),
+				// mysql / mariadb
+				host     : setting( "MONITOR_DB_HOST", "127.0.0.1" ),
+				port     : setting( "MONITOR_DB_PORT", "3306" ),
+				name     : setting( "MONITOR_DB_NAME", "bxmonitor" ),
+				user     : setting( "MONITOR_DB_USER", "root" ),
+				password : setting( "MONITOR_DB_PASSWORD", "" )
+			},
+			ingest : {
+				apiKeys              : listToArray( setting( "MONITOR_API_KEYS", "" ) ).map( ( key ) => trim( key ) ).filter( ( key ) => len( key ) ),
+				heartbeatIntervalSec : int( setting( "MONITOR_HEARTBEAT_INTERVAL_SEC", 30 ) ),
+				errorSamples         : int( setting( "MONITOR_ERROR_SAMPLES", 20 ) )
+			},
+			admin : {
+				user             : setting( "MONITOR_ADMIN_USER", "" ),
+				password         : setting( "MONITOR_ADMIN_PASSWORD", "" ),
+				sessionDays      : int( setting( "MONITOR_SESSION_DAYS", 30 ) ),
+				maxLoginAttempts : int( setting( "MONITOR_MAX_LOGIN_ATTEMPTS", 10 ) )
+			},
+			retention : {
+				heartbeatDays : int( setting( "HEARTBEAT_RETENTION_DAYS", 7 ) ),
+				errorDays     : int( setting( "ERROR_RETENTION_DAYS", 30 ) )
+			}
+		}
+		for ( var section in arguments.overrides ) {
+			if ( isStruct( settings[ section ] ?: "" ) && isStruct( arguments.overrides[ section ] ) ) {
+				settings[ section ].append( arguments.overrides[ section ] )
+			} else {
+				settings[ section ] = arguments.overrides[ section ]
+			}
+		}
+		return settings
+	}
+
+	/**
+	 * What's wrong with the settings, as messages for whoever is starting the
+	 * collector; empty when it can run. It never runs open: no API keys or no
+	 * admin login is a refusal to start, not a default.
+	 */
+	static array function problems( required struct settings ) {
+		var s      = arguments.settings
+		var issues = []
+		if ( !s.ingest.apiKeys.len() ) {
+			issues.append( "MONITOR_API_KEYS is not set. Set it to one or more comma-separated keys that agents will send; the collector won't accept unauthenticated data." )
+		}
+		if ( !len( s.admin.user ) || !len( s.admin.password ) ) {
+			issues.append( "MONITOR_ADMIN_USER and MONITOR_ADMIN_PASSWORD must both be set: they are the dashboard's only login." )
+		}
+		if ( ![ "sqlite", "mysql" ].contains( s.database.driver ) ) {
+			issues.append( "MONITOR_DB_DRIVER is '#s.database.driver#'; it must be sqlite or mysql (mysql also covers MariaDB)." )
+		}
+		if ( s.ingest.heartbeatIntervalSec < 1 ) {
+			issues.append( "MONITOR_HEARTBEAT_INTERVAL_SEC must be 1 or more." )
+		}
+		if ( s.retention.heartbeatDays < 1 || s.retention.errorDays < 1 ) {
+			issues.append( "HEARTBEAT_RETENTION_DAYS and ERROR_RETENTION_DAYS must be 1 or more." )
+		}
+		return issues
+	}
+
+	static struct function build( required struct settings ) {
+		var issues = Bootstrap::problems( arguments.settings )
+		if ( issues.len() ) {
+			throw( type = "Bootstrap.Settings", message = issues.toList( char( 10 ) ) )
+		}
+		var s          = arguments.settings
+		var clock      = new Clock()
+		var db         = new Db( datasourceFor( s.database ), s.database.driver )
+		var servers    = new ServerStore( db )
+		var heartbeats = new HeartbeatStore( db )
+		var errors     = new ErrorStore( db, s.ingest.errorSamples )
+		var sessions   = new SessionStore( db, clock )
+
+		return {
+			settings   : s,
+			clock      : clock,
+			db         : db,
+			migrator   : new Migrator( db, static.ROOT & "/migrations", clock ),
+			auth       : new Auth( s.ingest.apiKeys, s.admin.user, s.admin.password ),
+			sessions   : sessions,
+			servers    : servers,
+			heartbeats : heartbeats,
+			errors     : errors,
+			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec ),
+			retention  : new Retention( heartbeats, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays )
+		}
+	}
+
+	/**
+	 * SQLite: a file, made (with its directory) if it isn't there. WAL lets the
+	 * dashboard read while a heartbeat is written, and busy_timeout has writers
+	 * wait for each other instead of failing. The settings are top-level keys:
+	 * bx-sqlite ignores them inside `custom`.
+	 */
+	private static struct function datasourceFor( required struct database ) {
+		var d = arguments.database
+		if ( d.driver == "sqlite" ) {
+			var directory = getDirectoryFromPath( d.path )
+			if ( !directoryExists( directory ) ) {
+				directoryCreate( directory, true )
+			}
+			return {
+				driver           : "sqlite",
+				database         : d.path,
+				journal_mode     : "WAL",
+				synchronous      : "NORMAL",
+				foreign_keys     : "true",
+				busy_timeout     : "10000",
+				transaction_mode : "IMMEDIATE"
+			}
+		}
+		return {
+			driver   : "mysql",
+			host     : d.host,
+			port     : d.port,
+			database : d.name,
+			username : d.user,
+			password : d.password,
+			// top-level, not in custom: bx-mysql's driver defaults turn these on and override the URL
+			useServerPrepStmts     : false,
+			cachePrepStmts         : false,
+			cacheResultSetMetadata : false,
+			maxConnections         : 20,
+			custom                 : "connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+		}
+	}
+
+	private static string function setting( required string name, defaultValue = "" ) {
+		var value = trim( getSystemSetting( arguments.name, "" ) )
+		return len( value ) ? value : arguments.defaultValue
+	}
+
+}

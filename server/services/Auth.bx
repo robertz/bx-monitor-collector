@@ -1,0 +1,59 @@
+/**
+ * The two ways in: API keys for agents (the ingest API) and the one admin
+ * login for the dashboard. Both come from the environment; nothing is stored.
+ */
+class {
+
+	property name="keyDigests" type="array";
+	property name="adminUser" type="string";
+	property name="adminHash" type="string";
+
+	function init( required array apiKeys, required string adminUser, required string adminPassword ) {
+		variables.keyDigests = arguments.apiKeys.map( ( key ) => digest( key ) )
+		variables.adminUser  = arguments.adminUser
+		// hashed once at start: the plain password isn't kept
+		variables.adminHash  = bcryptHash( arguments.adminPassword )
+		return this
+	}
+
+	/**
+	 * Constant-time: digests of equal length are compared, and every key is
+	 * checked whether or not an earlier one matched, so timing says nothing
+	 * about a key's content, its length, or which one it was.
+	 */
+	boolean function apiKeyValid( required string presented ) {
+		var candidate = digest( arguments.presented )
+		var matched   = false
+		for ( var known in variables.keyDigests ) {
+			if ( createObject( "java", "java.security.MessageDigest" ).isEqual( candidate, known ) ) {
+				matched = true
+			}
+		}
+		return matched
+	}
+
+	/** The key from "Authorization: Bearer <key>", or "". */
+	string function bearerToken( required string header ) {
+		var value = trim( arguments.header )
+		if ( len( value ) < 8 || compareNoCase( mid( value, 1, 7 ), "Bearer " ) != 0 ) {
+			return ""
+		}
+		return trim( mid( value, 8, len( value ) - 7 ) )
+	}
+
+	boolean function adminValid( required string username, required string password ) {
+		var userOk     = createObject( "java", "java.security.MessageDigest" ).isEqual( digest( arguments.username ), digest( variables.adminUser ) )
+		// always verified, so a wrong username takes as long as a wrong password
+		var passwordOk = bcryptVerify( arguments.password, variables.adminHash )
+		return userOk && passwordOk
+	}
+
+	string function getAdminUser() {
+		return variables.adminUser
+	}
+
+	private function digest( required string value ) {
+		return createObject( "java", "java.security.MessageDigest" ).getInstance( "SHA-256" ).digest( arguments.value.getBytes( "UTF-8" ) )
+	}
+
+}

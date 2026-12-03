@@ -1,0 +1,40 @@
+/**
+ * Deletes what is past retention: heartbeats older than heartbeatDays, error
+ * samples and groups not seen in errorDays, and expired sessions. Ten servers
+ * at 30-second intervals write about 29,000 heartbeat rows a day, so this
+ * isn't optional. server.bxs runs it at start and every hour after: it only
+ * ever deletes what is already too old, so running it often costs nothing.
+ */
+class {
+
+	property name="heartbeats";
+	property name="errors";
+	property name="sessions";
+	property name="clock";
+	property name="heartbeatDays" type="numeric";
+	property name="errorDays" type="numeric";
+
+	static {
+		DAY_MS = 86400000
+	}
+
+	function init( required heartbeats, required errors, required sessions, required clock, required numeric heartbeatDays, required numeric errorDays ) {
+		variables.heartbeats    = arguments.heartbeats
+		variables.errors        = arguments.errors
+		variables.sessions      = arguments.sessions
+		variables.clock         = arguments.clock
+		variables.heartbeatDays = arguments.heartbeatDays
+		variables.errorDays     = arguments.errorDays
+		return this
+	}
+
+	struct function prune() {
+		var now = variables.clock.now()
+		return {
+			heartbeats : variables.heartbeats.prune( now - variables.heartbeatDays * static.DAY_MS ),
+			errors     : variables.errors.prune( now - variables.errorDays * static.DAY_MS ),
+			sessions   : variables.sessions.prune()
+		}
+	}
+
+}

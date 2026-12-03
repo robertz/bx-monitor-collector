@@ -1,0 +1,55 @@
+/**
+ * Errors a route can throw to produce a specific HTTP response. The error
+ * middleware maps the type to a status and sends { error, code, message }.
+ */
+class {
+
+	static {
+		STATUS = {
+			"Api.BadRequest"      : 400,
+			"Api.Unauthorized"    : 401,
+			"Api.NotFound"        : 404,
+			"Api.Conflict"        : 409,
+			"Api.UpgradeRequired" : 426,
+			"Api.TooMany"         : 429
+		}
+	}
+
+	static function badRequest( required string message ) {
+		throw( type = "Api.BadRequest", message = arguments.message )
+	}
+
+	static function unauthorized( string message = "Not logged in" ) {
+		throw( type = "Api.Unauthorized", message = arguments.message )
+	}
+
+	static function notFound( string message = "Not found" ) {
+		throw( type = "Api.NotFound", message = arguments.message )
+	}
+
+	static function conflict( required string message ) {
+		throw( type = "Api.Conflict", message = arguments.message )
+	}
+
+	/** A protocol version this collector doesn't speak; extra names the ones it does. */
+	static function upgradeRequired( required string message, struct extra = {} ) {
+		throw( type = "Api.UpgradeRequired", message = arguments.message, extendedInfo = jsonSerialize( arguments.extra ) )
+	}
+
+	static numeric function statusFor( required string type ) {
+		return static.STATUS[ arguments.type ] ?: 500
+	}
+
+	static string function codeFor( required numeric status ) {
+		switch ( arguments.status ) {
+			case 400: return "bad_request"
+			case 401: return "unauthorized"
+			case 404: return "not_found"
+			case 409: return "conflict"
+			case 426: return "unsupported_protocol"
+			case 429: return "rate_limited"
+			default : return "server_error"
+		}
+	}
+
+}

@@ -1,0 +1,47 @@
+import services.ApiError;
+
+/**
+ * The ingest API agents talk to (docs/PROTOCOL.md): /api/v1/register,
+ * /heartbeat and /deregister, each behind an API key. Mounted before the
+ * session middleware: an agent has no cookie and no CSRF token.
+ */
+class {
+
+	static void function register( required router, required struct svc ) {
+		var auth   = arguments.svc.auth
+		var ingest = arguments.svc.ingest
+
+		// the key is checked before the body is parsed
+		arguments.router.use( ( req, res, next ) => {
+			var token = auth.bearerToken( req.get( "Authorization" ) ?: "" )
+			// an empty token still goes through the comparison, so a missing key takes as long as a wrong one
+			if ( !auth.apiKeyValid( token ) || !len( token ) ) {
+				ApiError::unauthorized( "Missing or invalid API key" )
+			}
+			next()
+		} )
+		arguments.router.use( boxExpressJSON( { limit: arguments.svc.settings.server.maxBodyBytes } ) )
+
+		arguments.router.post( "/register", ( req, res ) => {
+			res.json( ingest.register( IngestRoutes::payload( req ) ) )
+		} )
+
+		arguments.router.post( "/heartbeat", ( req, res ) => {
+			ingest.heartbeat( IngestRoutes::payload( req ) )
+			res.status( 204 ).end()
+		} )
+
+		arguments.router.post( "/deregister", ( req, res ) => {
+			ingest.deregister( IngestRoutes::payload( req ) )
+			res.status( 204 ).end()
+		} )
+	}
+
+	static struct function payload( required req ) {
+		if ( !isStruct( arguments.req.body ) || arguments.req.body.isEmpty() ) {
+			ApiError::badRequest( "Expected a JSON object (Content-Type: application/json)" )
+		}
+		return arguments.req.body
+	}
+
+}

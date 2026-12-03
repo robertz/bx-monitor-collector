@@ -1,0 +1,116 @@
+import services.Values;
+
+/** The Heartbeats table: one row per heartbeat received, pruned by Retention. */
+class {
+
+	property name="db";
+
+	function init( required db ) {
+		variables.db = arguments.db
+		return this
+	}
+
+	/** Returns the new row's Id. */
+	numeric function add( required string serverId, required struct beat, required numeric now ) {
+		var b = arguments.beat
+		return variables.db.execute(
+			"INSERT INTO Heartbeats ( ServerId, ReceivedAt, Status, UptimeSec, HeapUsed, HeapMax, NonHeapUsed, ThreadCount, CpuLoad,
+				RequestCount, RequestErrorCount, P50Ms, P95Ms, Checks, Routes, ReportedErrorCount, DroppedErrors )
+			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+			[
+				arguments.serverId,
+				arguments.now,
+				b.status,
+				Values::nullable( b.uptimeSec, "bigint" ),
+				Values::nullable( b.heapUsed, "bigint" ),
+				Values::nullable( b.heapMax, "bigint" ),
+				Values::nullable( b.nonHeapUsed, "bigint" ),
+				Values::nullable( b.threadCount, "integer" ),
+				Values::nullable( b.cpuLoad, "double" ),
+				Values::nullable( b.requestCount, "bigint" ),
+				Values::nullable( b.requestErrorCount, "bigint" ),
+				Values::nullable( b.p50Ms, "double" ),
+				Values::nullable( b.p95Ms, "double" ),
+				jsonSerialize( b.checks ),
+				jsonSerialize( b.routes ),
+				b.reportedErrorCount,
+				b.droppedErrors
+			]
+		).generatedKey
+	}
+
+	/** Errors reported (and dropped by the agent) since a time: { serverId: count }. */
+	struct function errorCountsSince( required numeric since ) {
+		var counts = {}
+		variables.db.rows(
+			"SELECT ServerId, SUM( ReportedErrorCount + DroppedErrors ) AS Total FROM Heartbeats WHERE ReceivedAt >= ? GROUP BY ServerId",
+			[ arguments.since ]
+		).each( ( r ) => {
+			counts[ r.ServerId ] = int( r.Total )
+		} )
+		return counts
+	}
+
+	numeric function errorCountSince( required string serverId, required numeric since ) {
+		var found = variables.db.row(
+			"SELECT COALESCE( SUM( ReportedErrorCount + DroppedErrors ), 0 ) AS Total FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?",
+			[ arguments.serverId, arguments.since ]
+		)
+		return int( found.Total )
+	}
+
+	/**
+	 * Heap, p95 and request count since a time, in buckets of bucketMs: a day of
+	 * 30-second heartbeats is 2880 rows, and a sparkline wants a few hundred points.
+	 */
+	array function series( required string serverId, required numeric since, required numeric bucketMs ) {
+		var size = int( arguments.bucketMs )
+		return variables.db.rows(
+			"SELECT ( ReceivedAt - ReceivedAt % #size# ) AS Bucket, AVG( HeapUsed ) AS HeapUsed, MAX( HeapMax ) AS HeapMax,
+				MAX( P95Ms ) AS P95Ms, SUM( RequestCount ) AS RequestCount
+			FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?
+			GROUP BY ( ReceivedAt - ReceivedAt % #size# ) ORDER BY Bucket",
+			[ arguments.serverId, arguments.since ]
+		).map( ( r ) => {
+			return {
+				at           : r.Bucket,
+				heapUsed     : Values::numberOrNull( r.HeapUsed ),
+				heapMax      : Values::numberOrNull( r.HeapMax ),
+				p95Ms        : Values::numberOrNull( r.P95Ms ),
+				requestCount : Values::numberOrNull( r.RequestCount )
+			}
+		} )
+	}
+
+	/** The busiest routes since a time, from the per-route numbers in each heartbeat. */
+	array function topRoutes( required string serverId, required numeric since, numeric limit = 10 ) {
+		var totals = [:]
+		variables.db.rows(
+			"SELECT Routes FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ? ORDER BY Id DESC LIMIT 500",
+			[ arguments.serverId, arguments.since ]
+		).each( ( r ) => {
+			for ( var entry in Values::json( r.Routes, [] ) ) {
+				if ( !isStruct( entry ) || !len( Values::str( entry, "route", 500 ) ) ) {
+					continue
+				}
+				var name = Values::str( entry, "route", 500 )
+				if ( !totals.keyExists( name ) ) {
+					totals[ name ] = { route: name, count: 0, errorCount: 0, p95Ms: 0 }
+				}
+				totals[ name ].count      += Values::count( entry, "count" )
+				totals[ name ].errorCount += Values::count( entry, "errorCount" )
+				var p95 = Values::num( entry, "p95Ms" )
+				if ( len( p95 ) && p95 > totals[ name ].p95Ms ) {
+					totals[ name ].p95Ms = p95
+				}
+			}
+		} )
+		var sorted = totals.valueArray().sort( ( a, b ) => b.count - a.count )
+		return sorted.len() > arguments.limit ? sorted.slice( 1, arguments.limit ) : sorted
+	}
+
+	numeric function prune( required numeric before ) {
+		return variables.db.execute( "DELETE FROM Heartbeats WHERE ReceivedAt < ?", [ arguments.before ] ).recordCount
+	}
+
+}

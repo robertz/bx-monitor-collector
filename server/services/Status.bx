@@ -1,0 +1,33 @@
+/**
+ * The collector's view of a server, worked out when it's read (docs/PROTOCOL.md,
+ * "Status semantics"): nothing is stored, so there is no job to fall behind.
+ *
+ *   stopped  deregister received, and no heartbeat since
+ *   online   last contact within 2x the heartbeat interval
+ *   stale    last contact 2x-5x the interval ago
+ *   lost     nothing for more than 5x the interval
+ *
+ * Registering counts as contact too: a server that has (re)registered but not
+ * sent a heartbeat yet is measured from its registration.
+ */
+class {
+
+	static string function compute( required struct server, required numeric now ) {
+		var lastHeartbeat = len( arguments.server.LastHeartbeatAt ?: "" ) ? arguments.server.LastHeartbeatAt : 0
+		var stoppedAt     = len( arguments.server.StoppedAt ?: "" ) ? arguments.server.StoppedAt : 0
+		var lastContact   = max( lastHeartbeat, arguments.server.RegisteredAt )
+		if ( stoppedAt > 0 && lastContact <= stoppedAt ) {
+			return "stopped"
+		}
+		var intervalMs  = arguments.server.HeartbeatIntervalSec * 1000
+		var age         = arguments.now - lastContact
+		if ( age <= 2 * intervalMs ) {
+			return "online"
+		}
+		if ( age <= 5 * intervalMs ) {
+			return "stale"
+		}
+		return "lost"
+	}
+
+}

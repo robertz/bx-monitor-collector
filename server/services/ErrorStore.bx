@@ -1,0 +1,141 @@
+import services.Values;
+
+/**
+ * Errors, grouped: ErrorGroups has one row per server and fingerprint with a
+ * running count, and Errors keeps the newest few samples of each (maxSamples)
+ * for their stack traces.
+ */
+class {
+
+	property name="db";
+	property name="maxSamples" type="numeric";
+
+	function init( required db, required numeric maxSamples ) {
+		variables.db         = arguments.db
+		variables.maxSamples = max( 1, int( arguments.maxSamples ) )
+		return this
+	}
+
+	/** One error from a heartbeat. Call inside the heartbeat's transaction. */
+	void function record( required string serverId, required struct error, required numeric now ) {
+		var e       = arguments.error
+		var groupId = groupFor( arguments.serverId, e, arguments.now )
+		variables.db.execute(
+			"INSERT INTO Errors ( ErrorGroupId, OccurredAt, Message, Detail, StackTrace, Context ) VALUES ( ?, ?, ?, ?, ?, ? )",
+			[ groupId, e.occurredAt, e.message, e.detail, e.stackTrace, jsonSerialize( e.context ) ]
+		)
+		// the newest maxSamples stay: find the newest one past that, and delete it and everything older
+		var cutoff = variables.db.row(
+			"SELECT Id FROM Errors WHERE ErrorGroupId = ? ORDER BY Id DESC LIMIT 1 OFFSET #variables.maxSamples#",
+			[ groupId ]
+		)
+		if ( !cutoff.isEmpty() ) {
+			variables.db.execute( "DELETE FROM Errors WHERE ErrorGroupId = ? AND Id <= ?", [ groupId, cutoff.Id ] )
+		}
+	}
+
+	private string function groupFor( required string serverId, required struct error, required numeric now ) {
+		var e        = arguments.error
+		var existing = findGroup( arguments.serverId, e.fingerprint )
+		if ( existing.isEmpty() ) {
+			var id = lcase( createObject( "java", "java.util.UUID" ).randomUUID().toString() )
+			try {
+				variables.db.execute(
+					"INSERT INTO ErrorGroups ( Id, ServerId, Fingerprint, Type, Message, Count, FirstSeenAt, LastSeenAt ) VALUES ( ?, ?, ?, ?, ?, 1, ?, ? )",
+					[ id, arguments.serverId, e.fingerprint, e.type, e.message, e.occurredAt, e.occurredAt ]
+				)
+				return id
+			} catch ( database dup ) {
+				// two heartbeats from one server at once, both with this error for the first time
+				existing = findGroup( arguments.serverId, e.fingerprint )
+				if ( existing.isEmpty() ) {
+					rethrow;
+				}
+			}
+		}
+		if ( e.occurredAt >= existing.LastSeenAt ) {
+			variables.db.execute(
+				"UPDATE ErrorGroups SET Count = Count + 1, Type = ?, Message = ?, LastSeenAt = ? WHERE Id = ?",
+				[ e.type, e.message, e.occurredAt, existing.Id ]
+			)
+		} else {
+			variables.db.execute(
+				"UPDATE ErrorGroups SET Count = Count + 1, FirstSeenAt = ? WHERE Id = ?",
+				[ min( e.occurredAt, existing.FirstSeenAt ), existing.Id ]
+			)
+		}
+		return existing.Id
+	}
+
+	private struct function findGroup( required string serverId, required string fingerprint ) {
+		return variables.db.row(
+			"SELECT Id, FirstSeenAt, LastSeenAt FROM ErrorGroups WHERE ServerId = ? AND Fingerprint = ?",
+			[ arguments.serverId, arguments.fingerprint ]
+		)
+	}
+
+	/** Groups, most recently seen first; one server's, or (serverId "") everyone's. */
+	array function groups( string serverId = "", numeric limit = 100 ) {
+		var count  = max( 1, min( 500, int( arguments.limit ) ) )
+		var where  = len( arguments.serverId ) ? "WHERE g.ServerId = ?" : ""
+		var params = len( arguments.serverId ) ? [ arguments.serverId ] : []
+		return variables.db.rows(
+			"SELECT g.*, s.Name AS ServerName, s.Environment AS ServerEnvironment
+			FROM ErrorGroups g JOIN Servers s ON s.Id = g.ServerId
+			#where#
+			ORDER BY g.LastSeenAt DESC, g.Id LIMIT #count#",
+			params
+		).map( ( g ) => groupView( g ) )
+	}
+
+	/** A group with its samples, newest first; empty when there's no such group. */
+	struct function group( required string id ) {
+		var found = variables.db.row(
+			"SELECT g.*, s.Name AS ServerName, s.Environment AS ServerEnvironment
+			FROM ErrorGroups g JOIN Servers s ON s.Id = g.ServerId WHERE g.Id = ?",
+			[ arguments.id ]
+		)
+		if ( found.isEmpty() ) {
+			return {}
+		}
+		var result = groupView( found )
+		result.samples = variables.db.rows( "SELECT * FROM Errors WHERE ErrorGroupId = ? ORDER BY Id DESC", [ arguments.id ] ).map( ( s ) => {
+			return {
+				id         : s.Id,
+				occurredAt : s.OccurredAt,
+				message    : s.Message,
+				detail     : s.Detail,
+				stackTrace : s.StackTrace,
+				context    : Values::json( s.Context, {} )
+			}
+		} )
+		return result
+	}
+
+	numeric function sampleCount( required string groupId ) {
+		return variables.db.row( "SELECT COUNT(*) AS Total FROM Errors WHERE ErrorGroupId = ?", [ arguments.groupId ] ).Total
+	}
+
+	/** Samples from before a time, then groups not seen since it (whose remaining samples go with them). */
+	numeric function prune( required numeric before ) {
+		var samples = variables.db.execute( "DELETE FROM Errors WHERE OccurredAt < ?", [ arguments.before ] ).recordCount
+		var groups  = variables.db.execute( "DELETE FROM ErrorGroups WHERE LastSeenAt < ?", [ arguments.before ] ).recordCount
+		return samples + groups
+	}
+
+	private struct function groupView( required struct g ) {
+		return {
+			id                : arguments.g.Id,
+			serverId          : arguments.g.ServerId,
+			serverName        : arguments.g.ServerName,
+			serverEnvironment : arguments.g.ServerEnvironment,
+			fingerprint       : arguments.g.Fingerprint,
+			type              : arguments.g.Type,
+			message           : arguments.g.Message,
+			count             : arguments.g.Count,
+			firstSeenAt       : arguments.g.FirstSeenAt,
+			lastSeenAt        : arguments.g.LastSeenAt
+		}
+	}
+
+}

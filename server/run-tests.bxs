@@ -1,0 +1,11 @@
+/**
+ * boxlang run-tests.bxs   (run from server/; needs `box install`)
+ * SQLite always; MySQL too when MONITOR_TEST_MYSQL_HOST is set.
+ */
+tb = new "testbox.system.TestBox"( directory = "tests.specs", reporter = "text" )
+println( tb.run() )
+
+result = tb.getResult()
+if ( result.getTotalFail() > 0 || result.getTotalError() > 0 ) {
+	createObject( "java", "java.lang.System" ).exit( 1 )
+}

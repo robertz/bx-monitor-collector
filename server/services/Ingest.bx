@@ -1,0 +1,200 @@
+import services.ApiError;
+import services.Values;
+
+/**
+ * What the ingest API does with a payload (docs/PROTOCOL.md): check it, write
+ * it, and nothing else, so a heartbeat costs a few inserts. Throws ApiError
+ * for a payload that can't be taken.
+ */
+class {
+
+	property name="servers";
+	property name="heartbeats";
+	property name="errors";
+	property name="db";
+	property name="clock";
+	property name="heartbeatIntervalSec" type="numeric";
+
+	static {
+		SUPPORTED_VERSIONS = [ 1 ]
+		STATUSES           = [ "ok", "degraded", "down" ]
+		RUNTIME_TYPES      = [ "miniserver", "commandbox", "cli", "servlet", "lambda", "unknown" ]
+		MAX_TAGS           = 50
+		MAX_MODULES        = 500
+		MAX_CHECKS         = 200
+		MAX_ROUTES         = 500
+		MAX_MESSAGE        = 4000
+		MAX_DETAIL         = 16000
+		MAX_STACK_TRACE    = 64000
+	}
+
+	function init( required servers, required heartbeats, required errors, required db, required clock, required numeric heartbeatIntervalSec ) {
+		variables.servers              = arguments.servers
+		variables.heartbeats           = arguments.heartbeats
+		variables.errors               = arguments.errors
+		variables.db                   = arguments.db
+		variables.clock                = arguments.clock
+		variables.heartbeatIntervalSec = arguments.heartbeatIntervalSec
+		return this
+	}
+
+	/** Every payload carries protocolVersion; one this collector doesn't speak is a 426 naming those it does. */
+	void function requireVersion( required struct payload ) {
+		var version = arguments.payload.protocolVersion ?: ""
+		if ( !isSimpleValue( version ) || !isNumeric( version ) ) {
+			ApiError::badRequest( "protocolVersion is required" )
+		}
+		if ( !static.SUPPORTED_VERSIONS.contains( int( version ) ) || int( version ) != version ) {
+			ApiError::upgradeRequired(
+				"Protocol version #version# isn't supported",
+				{ supportedVersions: static.SUPPORTED_VERSIONS }
+			)
+		}
+	}
+
+	struct function register( required struct payload ) {
+		requireVersion( arguments.payload )
+		var p       = arguments.payload
+		var now     = variables.clock.now()
+		var runtime = Values::sub( p, "runtime" )
+		var name    = Values::str( p, "name" )
+		if ( !len( name ) ) {
+			ApiError::badRequest( "name is required" )
+		}
+		var runtimeType = lcase( Values::str( runtime, "runtimeType", 50, "unknown" ) )
+		var info = {
+			agentId              : agentIdOf( p ),
+			name                 : name,
+			environment          : Values::str( p, "environment", 100 ),
+			tags                 : strings( Values::list( p, "tags" ), static.MAX_TAGS, 100 ),
+			host                 : Values::str( p, "host" ),
+			boxlangVersion       : Values::str( runtime, "boxlangVersion", 100 ),
+			javaVersion          : Values::str( runtime, "javaVersion", 100 ),
+			os                   : Values::str( runtime, "os" ),
+			runtimeType          : static.RUNTIME_TYPES.contains( runtimeType ) ? runtimeType : "unknown",
+			modules              : modulesOf( Values::list( p, "modules" ) ),
+			agentVersion         : Values::str( p, "agentVersion", 50 ),
+			startedAt            : Values::epochMs( p.startedAt ?: "", 0 ),
+			heartbeatIntervalSec : variables.heartbeatIntervalSec
+		}
+		if ( info.startedAt == 0 ) {
+			info.startedAt = ""
+		}
+		return {
+			serverId             : variables.servers.register( info, now ),
+			heartbeatIntervalSec : variables.heartbeatIntervalSec
+		}
+	}
+
+	void function heartbeat( required struct payload ) {
+		requireVersion( arguments.payload )
+		var p      = arguments.payload
+		var target = knownServer( agentIdOf( p ) )
+		var now    = variables.clock.now()
+		var jvm    = Values::sub( p, "jvm" )
+		var status = lcase( Values::str( p, "status", 20, "ok" ) )
+		if ( !static.STATUSES.contains( status ) ) {
+			ApiError::badRequest( "status must be one of: #static.STATUSES.toList( ', ' )#" )
+		}
+		// optional: only agents that see request events send it
+		var hasRequests = isStruct( p.requests ?: "" )
+		var requests    = hasRequests ? p.requests : {}
+		var reported    = Values::list( p, "errors" ).filter( ( e ) => isStruct( e ) ).map( ( e ) => errorOf( e, now ) )
+		var beat = {
+			status             : status,
+			uptimeSec          : Values::num( p, "uptimeSec" ),
+			heapUsed           : Values::num( jvm, "heapUsedBytes" ),
+			heapMax            : Values::num( jvm, "heapMaxBytes" ),
+			nonHeapUsed        : Values::num( jvm, "nonHeapUsedBytes" ),
+			threadCount        : Values::num( jvm, "threadCount" ),
+			cpuLoad            : Values::num( jvm, "processCpuLoad" ),
+			requestCount       : Values::num( requests, "count" ),
+			requestErrorCount  : Values::num( requests, "errorCount" ),
+			p50Ms              : Values::num( requests, "p50Ms" ),
+			p95Ms              : Values::num( requests, "p95Ms" ),
+			checks             : capped( Values::list( p, "checks" ).filter( ( c ) => isStruct( c ) ), static.MAX_CHECKS ),
+			routes             : capped( Values::list( requests, "byRoute" ).filter( ( r ) => isStruct( r ) ), static.MAX_ROUTES ),
+			reportedErrorCount : reported.len(),
+			droppedErrors      : Values::count( p, "droppedErrors" )
+		}
+
+		var servers    = variables.servers
+		var heartbeats = variables.heartbeats
+		var errors     = variables.errors
+		// the insert comes first: the transaction starts as a write, which SQLite needs to queue writers rather than refuse one
+		variables.db.inTransaction( () => {
+			var heartbeatId = heartbeats.add( target.Id, beat, now )
+			for ( var e in reported ) {
+				errors.record( target.Id, e, now )
+			}
+			servers.heartbeat( target.Id, heartbeatId, status, beat.uptimeSec, now )
+		} )
+	}
+
+	/**
+	 * Best effort from an agent that is shutting down, so it always succeeds:
+	 * an agent this collector has never seen has nothing to mark stopped.
+	 */
+	void function deregister( required struct payload ) {
+		requireVersion( arguments.payload )
+		var target = variables.servers.findByAgentId( agentIdOf( arguments.payload ) )
+		if ( !target.isEmpty() ) {
+			variables.servers.stop( target.Id, Values::str( arguments.payload, "reason", 100 ), variables.clock.now() )
+		}
+	}
+
+	private string function agentIdOf( required struct payload ) {
+		var agentId = lcase( Values::str( arguments.payload, "agentId", 64 ) )
+		if ( !reFind( "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", agentId ) ) {
+			ApiError::badRequest( "agentId must be a UUID" )
+		}
+		return agentId
+	}
+
+	/** 409 tells the agent to register again and resend: the collector's database doesn't know it. */
+	private struct function knownServer( required string agentId ) {
+		var found = variables.servers.findByAgentId( arguments.agentId )
+		if ( found.isEmpty() ) {
+			ApiError::conflict( "Unknown agentId: register first" )
+		}
+		return found
+	}
+
+	private struct function errorOf( required struct e, required numeric now ) {
+		var type        = Values::str( arguments.e, "type" )
+		var message     = Values::str( arguments.e, "message", static.MAX_MESSAGE )
+		var fingerprint = lcase( Values::str( arguments.e, "fingerprint", 64 ) )
+		if ( !len( fingerprint ) ) {
+			// an agent that sent none still gets its errors grouped, by type and message
+			fingerprint = lcase( hash( type & char( 10 ) & message, "SHA-1" ) )
+		}
+		var context = arguments.e.context ?: {}
+		return {
+			fingerprint : fingerprint,
+			type        : type,
+			message     : message,
+			detail      : Values::str( arguments.e, "detail", static.MAX_DETAIL ),
+			stackTrace  : Values::str( arguments.e, "stackTrace", static.MAX_STACK_TRACE ),
+			context     : isStruct( context ) ? context : {},
+			occurredAt  : Values::epochMs( arguments.e.occurredAt ?: "", arguments.now )
+		}
+	}
+
+	private array function strings( required array items, required numeric maxItems, required numeric maxLength ) {
+		var limit = arguments.maxLength
+		return capped( arguments.items.filter( ( v ) => isSimpleValue( v ) && len( trim( v ) ) ), arguments.maxItems )
+			.map( ( v ) => mid( trim( toString( v ) ), 1, limit ) )
+	}
+
+	private array function modulesOf( required array items ) {
+		return capped( arguments.items.filter( ( m ) => isStruct( m ) && len( Values::str( m, "name" ) ) ), static.MAX_MODULES )
+			.map( ( m ) => {
+				return { name: Values::str( m, "name" ), version: Values::str( m, "version", 100 ) }
+			} )
+	}
+
+	private array function capped( required array items, required numeric maxItems ) {
+		return arguments.items.len() > arguments.maxItems ? arguments.items.slice( 1, arguments.maxItems ) : arguments.items
+	}
+
+}

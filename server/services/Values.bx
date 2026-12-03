@@ -1,0 +1,82 @@
+/**
+ * Reads fields out of a payload an agent sent: whatever arrives, what comes
+ * back is a string, a number or an array of the expected shape (or the
+ * fallback), cut to what its column holds.
+ */
+class {
+
+	static string function str( required struct source, required string key, numeric maxLength = 255, string fallback = "" ) {
+		var value = arguments.source[ arguments.key ] ?: arguments.fallback
+		if ( !isSimpleValue( value ) ) {
+			return arguments.fallback
+		}
+		value = trim( toString( value ) )
+		return len( value ) > arguments.maxLength ? mid( value, 1, arguments.maxLength ) : value
+	}
+
+	/** A number, or "" (stored as NULL) when it's missing or isn't one. */
+	static function num( required struct source, required string key ) {
+		var value = arguments.source[ arguments.key ] ?: ""
+		return isSimpleValue( value ) && isNumeric( value ) ? value + 0 : ""
+	}
+
+	static numeric function count( required struct source, required string key ) {
+		var value = num( arguments.source, arguments.key )
+		return len( value ) && value > 0 ? int( value ) : 0
+	}
+
+	static struct function sub( required struct source, required string key ) {
+		var value = arguments.source[ arguments.key ] ?: {}
+		return isStruct( value ) ? value : {}
+	}
+
+	static array function list( required struct source, required string key ) {
+		var value = arguments.source[ arguments.key ] ?: []
+		return isArray( value ) ? value : []
+	}
+
+	static function json( any text, required any fallback ) {
+		if ( isNull( arguments.text ) || !isSimpleValue( arguments.text ) || !len( arguments.text ) ) {
+			return arguments.fallback
+		}
+		try {
+			return jsonDeserialize( arguments.text )
+		} catch ( any e ) {
+			return arguments.fallback
+		}
+	}
+
+	/** A column read back: a number, or null for NULL (which the driver hands over as ""). */
+	static function numberOrNull( any value ) {
+		if ( isNull( arguments.value ) || !isSimpleValue( arguments.value ) || !len( arguments.value ) ) {
+			return javacast( "null", "" )
+		}
+		return arguments.value
+	}
+
+	static function stringOrNull( any value ) {
+		if ( isNull( arguments.value ) || !len( arguments.value ) ) {
+			return javacast( "null", "" )
+		}
+		return arguments.value
+	}
+
+	/** A parameter that is NULL when the value is null or "". */
+	static struct function nullable( any value, string sqltype = "varchar" ) {
+		var missing = isNull( arguments.value ) || ( isSimpleValue( arguments.value ) && !len( arguments.value ) )
+		return { value: missing ? "" : arguments.value, null: missing, sqltype: arguments.sqltype }
+	}
+
+	/** "2026-12-03T20:00:00Z" as epoch ms, or fallback when it isn't a timestamp. */
+	static numeric function epochMs( any value, required numeric fallback ) {
+		if ( isNull( arguments.value ) || !isSimpleValue( arguments.value ) || !len( trim( arguments.value ) ) ) {
+			return arguments.fallback
+		}
+		try {
+			return createObject( "java", "java.time.OffsetDateTime" ).parse( trim( arguments.value ) ).toInstant().toEpochMilli()
+		} catch ( any e ) {
+			return arguments.fallback
+		}
+	}
+
+}

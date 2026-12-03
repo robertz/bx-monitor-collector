@@ -1,0 +1,31 @@
+/**
+ * The time, as UTC epoch milliseconds: what every *At column holds. The specs
+ * move it (set, advance) to reach the status thresholds and retention cutoffs
+ * without waiting.
+ */
+class {
+
+	property name="fixed";
+
+	function init() {
+		variables.fixed = 0
+		return this
+	}
+
+	numeric function now() {
+		return variables.fixed > 0 ? variables.fixed : createObject( "java", "java.lang.System" ).currentTimeMillis()
+	}
+
+	void function set( required numeric epochMs ) {
+		variables.fixed = arguments.epochMs
+	}
+
+	void function advance( required numeric ms ) {
+		variables.fixed = now() + arguments.ms
+	}
+
+	void function reset() {
+		variables.fixed = 0
+	}
+
+}

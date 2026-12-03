@@ -1,0 +1,116 @@
+import services.ApiError;
+import services.ServerStore;
+import services.Values;
+
+/**
+ * The dashboard's API, under /api/ui: a session cookie and a CSRF token, and
+ * nothing to do with the agents' API keys.
+ */
+class {
+
+	static {
+		DAY_MS    = 86400000
+		// 24 hours in 5-minute points: 288 per sparkline
+		BUCKET_MS = 300000
+		HOUR_MS   = 3600000
+	}
+
+	/** Open routes: who is logged in, logging in and out. */
+	static void function registerAuth( required router, required struct svc ) {
+		var auth    = arguments.svc.auth
+		var limiter = boxExpressRateLimit( {
+			windowMs : 15 * 60 * 1000,
+			max      : arguments.svc.settings.admin.maxLoginAttempts,
+			message  : "Too many login attempts. Try again in a few minutes."
+		} )
+
+		/** The dashboard calls this first: whether it's logged in, and the CSRF token. */
+		arguments.router.get( "/session", ( req, res ) => {
+			var user = req.session.user ?: ""
+			res.json( {
+				authenticated : len( user ) > 0,
+				user          : len( user ) ? user : javacast( "null", "" ),
+				csrfToken     : req.csrfToken()
+			} )
+		} )
+
+		arguments.router.post( "/login", limiter, ( req, res ) => {
+			var body     = isStruct( req.body ) ? req.body : {}
+			var username = Values::str( body, "username" )
+			var password = isSimpleValue( body.password ?: "" ) ? toString( body.password ?: "" ) : ""
+			if ( !auth.adminValid( username, password ) ) {
+				ApiError::unauthorized( "Wrong username or password" )
+			}
+			req.regenerateSession()
+			// a new session id keeps the session's data, CSRF token included; replace it too,
+			// or a token learned before login would still work after
+			var uuid = createObject( "java", "java.util.UUID" )
+			req.session.csrfToken = ( uuid.randomUUID().toString() & uuid.randomUUID().toString() ).replace( "-", "", "all" )
+			req.session.user      = auth.getAdminUser()
+			res.json( { authenticated: true, user: req.session.user, csrfToken: req.session.csrfToken } )
+		} )
+
+		arguments.router.post( "/logout", ( req, res ) => {
+			req.destroySession()
+			res.status( 204 ).end()
+		} )
+	}
+
+	static function requireLogin( required auth ) {
+		var admin = arguments.auth.getAdminUser()
+		return ( req, res, next ) => {
+			// compared with the current admin: a session from before MONITOR_ADMIN_USER changed stops counting
+			if ( compare( req.session.user ?: "", admin ) != 0 ) {
+				ApiError::unauthorized()
+			}
+			next()
+		}
+	}
+
+	/** Everything the dashboard shows; registered after requireLogin. */
+	static void function register( required router, required struct svc ) {
+		var servers    = arguments.svc.servers
+		var heartbeats = arguments.svc.heartbeats
+		var errors     = arguments.svc.errors
+		var clock      = arguments.svc.clock
+
+		arguments.router.get( "/servers", ( req, res ) => {
+			var now    = clock.now()
+			var counts = heartbeats.errorCountsSince( now - static.DAY_MS )
+			res.json( {
+				now     : now,
+				servers : servers.list().map( ( row ) => ServerStore::view( row, now, counts[ row.Id ] ?: 0 ) )
+			} )
+		} )
+
+		arguments.router.get( "/servers/:id", ( req, res ) => {
+			var now = clock.now()
+			var row = servers.find( req.params.id )
+			if ( row.isEmpty() ) {
+				ApiError::notFound( "No such server" )
+			}
+			res.json( {
+				now         : now,
+				server      : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ) ),
+				checks      : Values::json( row.Checks ?: "", [] ),
+				series      : heartbeats.series( row.Id, now - static.DAY_MS, static.BUCKET_MS ),
+				bucketMs    : static.BUCKET_MS,
+				topRoutes   : heartbeats.topRoutes( row.Id, now - static.HOUR_MS ),
+				errorGroups : errors.groups( row.Id, 20 )
+			} )
+		} )
+
+		arguments.router.get( "/errors", ( req, res ) => {
+			res.json( { now: clock.now(), groups: errors.groups( "", 200 ) } )
+		} )
+
+		arguments.router.get( "/errors/:id", ( req, res ) => {
+			var group = errors.group( req.params.id )
+			if ( group.isEmpty() ) {
+				ApiError::notFound( "No such error group" )
+			}
+			res.json( group )
+		} )
+	}
+
+}

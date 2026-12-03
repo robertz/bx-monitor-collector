@@ -1,0 +1,67 @@
+/**
+ * A BoxExpress session store (get/set/destroy) in the collector's database,
+ * so a restart doesn't log the admin out. Ids are stored hashed: a leaked
+ * table holds no usable session cookies. A session that hasn't logged in
+ * expires after an hour whatever maxAge says, so visits to the login page
+ * can't pile up rows.
+ */
+class {
+
+	property name="db";
+	property name="clock";
+
+	static {
+		ANONYMOUS_SECONDS = 3600
+	}
+
+	function init( required db, required clock ) {
+		variables.db    = arguments.db
+		variables.clock = arguments.clock
+		return this
+	}
+
+	function get( required string sessionId ) {
+		var found = variables.db.row(
+			"SELECT Data FROM Sessions WHERE IdHash = ? AND ExpiresAt > ?",
+			[ idHash( arguments.sessionId ), variables.clock.now() ]
+		)
+		if ( found.isEmpty() ) {
+			return javacast( "null", "" )
+		}
+		try {
+			return jsonDeserialize( found.Data )
+		} catch ( any e ) {
+			return javacast( "null", "" )
+		}
+	}
+
+	void function set( required string sessionId, required struct data, required numeric maxAge ) {
+		var seconds   = len( arguments.data.user ?: "" ) ? arguments.maxAge : min( arguments.maxAge, static.ANONYMOUS_SECONDS )
+		var expiresAt = variables.clock.now() + int( seconds ) * 1000
+		var key       = idHash( arguments.sessionId )
+		var json      = jsonSerialize( arguments.data )
+		var updated   = variables.db.execute( "UPDATE Sessions SET Data = ?, ExpiresAt = ? WHERE IdHash = ?", [ json, expiresAt, key ] )
+		if ( updated.recordCount > 0 ) {
+			return
+		}
+		try {
+			variables.db.execute( "INSERT INTO Sessions ( IdHash, Data, ExpiresAt ) VALUES ( ?, ?, ? )", [ key, json, expiresAt ] )
+		} catch ( database e ) {
+			// another request for the same session inserted it first
+			variables.db.execute( "UPDATE Sessions SET Data = ?, ExpiresAt = ? WHERE IdHash = ?", [ json, expiresAt, key ] )
+		}
+	}
+
+	void function destroy( required string sessionId ) {
+		variables.db.execute( "DELETE FROM Sessions WHERE IdHash = ?", [ idHash( arguments.sessionId ) ] )
+	}
+
+	numeric function prune() {
+		return variables.db.execute( "DELETE FROM Sessions WHERE ExpiresAt <= ?", [ variables.clock.now() ] ).recordCount
+	}
+
+	private string function idHash( required string sessionId ) {
+		return hash( arguments.sessionId, "SHA-256" ).lcase()
+	}
+
+}
