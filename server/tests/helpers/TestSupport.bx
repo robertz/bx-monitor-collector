@@ -1,0 +1,131 @@
+import services.Bootstrap;
+import routes.Api;
+
+/**
+ * Builds the service graph against a throwaway database: a SQLite file under
+ * tests/results by default, or MySQL when MONITOR_TEST_DRIVER=mysql (a
+ * database of its own, MONITOR_TEST_DB_NAME, never the collector's).
+ */
+class {
+
+	static {
+		ROOT           = expandPath( getDirectoryFromPath( getCurrentTemplatePath() ) & "../.." )
+		API_KEY        = "test-key-one"
+		OTHER_API_KEY  = "test-key-two"
+		ADMIN_USER     = "admin"
+		ADMIN_PASSWORD = "test-password-123"
+		AGENT_ID       = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10"
+		// a fixed "now" the specs move from: 2026-12-03T20:00:00Z
+		T0             = 1796328000000
+	}
+
+	static struct function services( struct overrides = {} ) {
+		var driver   = lcase( getSystemSetting( "MONITOR_TEST_DRIVER", "sqlite" ) )
+		var settings = Bootstrap::loadSettings( {
+			server   : { requestLog: "false", environment: "test", webRoot: static.ROOT & "/tests/results/no-web", trustProxy: 0, maxBodyBytes: 1048576 },
+			database : {
+				driver   : driver,
+				path     : static.ROOT & "/tests/results/test-" & createUUID() & ".db",
+				host     : getSystemSetting( "MONITOR_TEST_DB_HOST", "127.0.0.1" ),
+				port     : getSystemSetting( "MONITOR_TEST_DB_PORT", "3306" ),
+				name     : getSystemSetting( "MONITOR_TEST_DB_NAME", "bxmonitor_test" ),
+				user     : getSystemSetting( "MONITOR_TEST_DB_USER", "root" ),
+				password : getSystemSetting( "MONITOR_TEST_DB_PASSWORD", "" )
+			},
+			ingest    : { apiKeys: [ static.API_KEY, static.OTHER_API_KEY ], heartbeatIntervalSec: 30, errorSamples: 5 },
+			admin     : { user: static.ADMIN_USER, password: static.ADMIN_PASSWORD, sessionDays: 30, maxLoginAttempts: 1000 },
+			retention : { heartbeatDays: 7, errorDays: 30 }
+		} )
+		for ( var section in arguments.overrides ) {
+			settings[ section ].append( arguments.overrides[ section ] )
+		}
+		var svc = Bootstrap::build( settings )
+		resetDatabase( svc )
+		svc.clock.set( static.T0 )
+		return svc
+	}
+
+	/** Migrates, then empties every table (MySQL keeps its rows between runs; a SQLite file is new each time). */
+	static void function resetDatabase( required struct svc ) {
+		arguments.svc.migrator.run()
+		// servers cascade to heartbeats, error groups and errors
+		arguments.svc.db.execute( "DELETE FROM Servers" )
+		arguments.svc.db.execute( "DELETE FROM Sessions" )
+	}
+
+	static function app( required struct svc ) {
+		return Api::build( arguments.svc )
+	}
+
+	/** POST to the ingest API as an agent would. `key` "" sends no Authorization header. */
+	static function ingest( required app, required string path, any body = {}, string key = "test-key-one" ) {
+		var headers = len( arguments.key ) ? { "Authorization": "Bearer " & arguments.key } : {}
+		return arguments.app.inject( { method: "POST", url: "/api/v1" & arguments.path, headers: headers, body: arguments.body } )
+	}
+
+	static struct function registration( string agentId = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10", string name = "feedhouse-prod" ) {
+		return {
+			protocolVersion : 1,
+			agentId         : arguments.agentId,
+			name            : arguments.name,
+			environment     : "production",
+			tags            : [ "boxexpress", "docker" ],
+			host            : "robert-mbp.local",
+			runtime         : { boxlangVersion: "1.19.0", javaVersion: "21.0.5", os: "Mac OS X 15.1", runtimeType: "miniserver" },
+			modules         : [ { name: "bx-mysql", version: "1.2.0" } ],
+			startedAt       : "2026-12-03T19:00:00Z",
+			agentVersion    : "0.1.0"
+		}
+	}
+
+	static struct function heartbeat( string agentId = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10", array errors = [] ) {
+		return {
+			protocolVersion : 1,
+			agentId         : arguments.agentId,
+			sentAt          : "2026-12-03T20:00:30Z",
+			uptimeSec       : 3630,
+			status          : "ok",
+			jvm             : { heapUsedBytes: 268435456, heapMaxBytes: 1073741824, nonHeapUsedBytes: 94371840, threadCount: 41, processCpuLoad: 0.12 },
+			requests        : {
+				count      : 120,
+				errorCount : 2,
+				p50Ms      : 8,
+				p95Ms      : 61.5,
+				byRoute    : [
+					{ route: "GET /api/feeds/:id", count: 100, errorCount: 2, p95Ms: 70 },
+					{ route: "GET /api/items", count: 20, errorCount: 0, p95Ms: 31 }
+				]
+			},
+			checks        : [ { name: "datasource:main", status: "ok", latencyMs: 3, detail: "" } ],
+			errors        : arguments.errors,
+			droppedErrors : 0
+		}
+	}
+
+	static struct function error( string fingerprint = "a9993e364706816aba3e25717850c26c9cd0d89d", string message = "Connection refused", string occurredAt = "2026-12-03T20:00:10Z" ) {
+		return {
+			occurredAt  : arguments.occurredAt,
+			fingerprint : arguments.fingerprint,
+			type        : "database",
+			message     : arguments.message,
+			detail      : "while running SELECT 1",
+			stackTrace  : "services.Db.query (Db.bx:21)",
+			context     : { route: "GET /api/feeds/:id", method: "GET" }
+		}
+	}
+
+	/** Logs the dashboard in; returns { cookies, csrfToken } to send on later requests. */
+	static struct function login( required app ) {
+		var first  = arguments.app.inject( "/api/ui/session" )
+		var answer = arguments.app.inject( {
+			method  : "POST",
+			url     : "/api/ui/login",
+			cookies : first.cookies,
+			headers : { "X-CSRF-Token": first.json().csrfToken },
+			body    : { username: static.ADMIN_USER, password: static.ADMIN_PASSWORD }
+		} )
+		var cookies = first.cookies.append( answer.cookies )
+		return { cookies: cookies, csrfToken: answer.json().csrfToken ?: "", statusCode: answer.statusCode }
+	}
+
+}

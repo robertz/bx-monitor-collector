@@ -21,7 +21,7 @@ class {
 	}
 
 	void function advance( required numeric ms ) {
-		variables.fixed = now() + arguments.ms
+		variables.fixed = this.now() + arguments.ms
 	}
 
 	void function reset() {

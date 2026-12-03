@@ -1,0 +1,97 @@
+import tests.helpers.TestSupport;
+import services.Status;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Status, worked out on read", () => {
+
+			// interval 30s: online to 60s, stale to 150s, lost after
+			var sample = ( struct changes = {} ) => {
+				return { RegisteredAt: 1000000, LastHeartbeatAt: 2000000, StoppedAt: "", HeartbeatIntervalSec: 30 }.append( changes )
+			}
+
+			it( "is online up to and including 2x the interval since the last heartbeat", () => {
+				expect( Status::compute( sample(), 2000000 ) ).toBe( "online" )
+				expect( Status::compute( sample(), 2059999 ) ).toBe( "online" )
+				expect( Status::compute( sample(), 2060000 ) ).toBe( "online" )
+			} )
+
+			it( "is stale past 2x and up to 5x the interval", () => {
+				expect( Status::compute( sample(), 2060001 ) ).toBe( "stale" )
+				expect( Status::compute( sample(), 2150000 ) ).toBe( "stale" )
+			} )
+
+			it( "is lost past 5x the interval with no deregister", () => {
+				expect( Status::compute( sample(), 2150001 ) ).toBe( "lost" )
+				expect( Status::compute( sample(), 2000000 + 86400000 ) ).toBe( "lost" )
+			} )
+
+			it( "follows the server's own interval", () => {
+				var slow = sample( { HeartbeatIntervalSec: 60 } )
+				expect( Status::compute( slow, 2120000 ) ).toBe( "online" )
+				expect( Status::compute( slow, 2120001 ) ).toBe( "stale" )
+				expect( Status::compute( slow, 2300001 ) ).toBe( "lost" )
+			} )
+
+			it( "is stopped after a deregister, however long ago", () => {
+				var stopped = sample( { StoppedAt: 2010000 } )
+				expect( Status::compute( stopped, 2010000 ) ).toBe( "stopped" )
+				expect( Status::compute( stopped, 2000000 + 86400000 ) ).toBe( "stopped" )
+			} )
+
+			it( "is no longer stopped once a heartbeat arrives after the deregister", () => {
+				var back = sample( { StoppedAt: 1990000 } )
+				expect( Status::compute( back, 2030000 ) ).toBe( "online" )
+				expect( Status::compute( back, 2150001 ) ).toBe( "lost" )
+			} )
+
+			it( "counts from registration before the first heartbeat", () => {
+				var fresh = sample( { LastHeartbeatAt: "" } )
+				expect( Status::compute( fresh, 1060000 ) ).toBe( "online" )
+				expect( Status::compute( fresh, 1060001 ) ).toBe( "stale" )
+				expect( Status::compute( fresh, 1150001 ) ).toBe( "lost" )
+			} )
+
+			it( "shows each state on the dashboard as time passes and messages arrive", () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				var session = TestSupport::login( variables.app )
+				var state   = () => variables.app.inject( { url: "/api/ui/servers", cookies: session.cookies } ).json().servers[ 1 ].state
+
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( state() ).toBe( "online" )
+
+				variables.svc.clock.set( TestSupport::T0 + 60000 )
+				expect( state() ).toBe( "online" )
+				variables.svc.clock.set( TestSupport::T0 + 60001 )
+				expect( state() ).toBe( "stale" )
+				variables.svc.clock.set( TestSupport::T0 + 150000 )
+				expect( state() ).toBe( "stale" )
+				variables.svc.clock.set( TestSupport::T0 + 150001 )
+				expect( state() ).toBe( "lost" )
+
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( state() ).toBe( "online" )
+
+				variables.svc.clock.advance( 1000 )
+				TestSupport::ingest( variables.app, "/deregister", { protocolVersion: 1, agentId: TestSupport::AGENT_ID, reason: "shutdown" } )
+				expect( state() ).toBe( "stopped" )
+				variables.svc.clock.advance( 86400000 )
+				expect( state() ).toBe( "stopped" )
+
+				// it starts again: registering is enough to stop it showing as stopped
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				expect( state() ).toBe( "online" )
+			} )
+
+		} )
+	}
+
+}

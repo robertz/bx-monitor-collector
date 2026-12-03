@@ -1,0 +1,90 @@
+import tests.helpers.TestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		// heartbeats 7 days, errors 30 days
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+		variables.DAY = 86400000
+	}
+
+	function run() {
+		describe( "The retention prune", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+			} )
+
+			var beatAt = ( numeric at, array errors = [] ) => {
+				variables.svc.clock.set( at )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = errors ) )
+			}
+			var iso = ( numeric at ) => createObject( "java", "java.time.Instant" ).ofEpochMilli( at ).toString()
+
+			it( "deletes heartbeats older than the retention and nothing newer", () => {
+				var now = TestSupport::T0 + 10 * variables.DAY
+				beatAt( now - 8 * variables.DAY )
+				beatAt( now - 7 * variables.DAY - 1 )
+				beatAt( now - 7 * variables.DAY )
+				beatAt( now - 6 * variables.DAY )
+				beatAt( now )
+
+				var pruned = variables.svc.retention.prune()
+				expect( pruned.heartbeats ).toBe( 2 )
+				var left = variables.svc.db.rows( "SELECT ReceivedAt FROM Heartbeats ORDER BY ReceivedAt" )
+				expect( left.len() ).toBe( 3 )
+				expect( left[ 1 ].ReceivedAt ).toBe( now - 7 * variables.DAY )
+				// and the server itself stays
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Servers" ).Total ).toBe( 1 )
+			} )
+
+			it( "deletes error groups not seen within the retention, with their samples", () => {
+				var now = TestSupport::T0 + 40 * variables.DAY
+				var old    = "1111111111111111111111111111111111111111"
+				var recent = "2222222222222222222222222222222222222222"
+				beatAt( now - 31 * variables.DAY, [ TestSupport::error( old, "old", iso( now - 31 * variables.DAY ) ) ] )
+				beatAt( now - 29 * variables.DAY, [ TestSupport::error( recent, "recent", iso( now - 29 * variables.DAY ) ) ] )
+				variables.svc.clock.set( now )
+
+				variables.svc.retention.prune()
+				var groups = variables.svc.db.rows( "SELECT Fingerprint FROM ErrorGroups" )
+				expect( groups.len() ).toBe( 1 )
+				expect( groups[ 1 ].Fingerprint ).toBe( recent )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Errors" ).Total ).toBe( 1 )
+			} )
+
+			it( "deletes a group's old samples but keeps the group while it's still being seen", () => {
+				var now = TestSupport::T0 + 40 * variables.DAY
+				beatAt( now - 31 * variables.DAY, [ TestSupport::error( occurredAt = iso( now - 31 * variables.DAY ) ) ] )
+				beatAt( now - 1 * variables.DAY, [ TestSupport::error( occurredAt = iso( now - 1 * variables.DAY ) ) ] )
+				variables.svc.clock.set( now )
+
+				variables.svc.retention.prune()
+				var group = variables.svc.db.row( "SELECT * FROM ErrorGroups" )
+				expect( group.Count ).toBe( 2 )
+				expect( variables.svc.errors.sampleCount( group.Id ) ).toBe( 1 )
+			} )
+
+			it( "deletes expired sessions and keeps live ones", () => {
+				variables.svc.sessions.set( "0123456789abcdef-live", { user: "admin" }, 3600 )
+				variables.svc.sessions.set( "0123456789abcdef-gone", { user: "admin" }, 60 )
+				variables.svc.clock.advance( 61000 )
+				expect( variables.svc.retention.prune().sessions ).toBe( 1 )
+				expect( variables.svc.sessions.get( "0123456789abcdef-live" ).user ).toBe( "admin" )
+				expect( isNull( variables.svc.sessions.get( "0123456789abcdef-gone" ) ) ).toBeTrue()
+			} )
+
+			it( "does nothing when everything is within retention", () => {
+				beatAt( TestSupport::T0 + 1000, [ TestSupport::error() ] )
+				var pruned = variables.svc.retention.prune()
+				expect( pruned.heartbeats ).toBe( 0 )
+				expect( pruned.errors ).toBe( 0 )
+			} )
+
+		} )
+	}
+
+}

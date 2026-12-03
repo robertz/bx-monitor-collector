@@ -1,0 +1,105 @@
+import tests.helpers.TestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		// errorSamples is 5 in the tests
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Error grouping", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+			} )
+
+			var send = ( array errors, string agentId = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10" ) => {
+				return TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( agentId, errors ) ).statusCode
+			}
+
+			it( "makes one group for a fingerprint and counts each occurrence", () => {
+				expect( send( [ TestSupport::error( occurredAt = "2026-12-03T20:00:10Z" ) ] ) ).toBe( 204 )
+				expect( send( [
+					TestSupport::error( message = "Connection refused again", occurredAt = "2026-12-03T20:00:40Z" ),
+					TestSupport::error( message = "Connection refused a third time", occurredAt = "2026-12-03T20:00:50Z" )
+				] ) ).toBe( 204 )
+
+				var groups = variables.svc.db.rows( "SELECT * FROM ErrorGroups" )
+				expect( groups.len() ).toBe( 1 )
+				expect( groups[ 1 ].ServerId ).toBe( variables.serverId )
+				expect( groups[ 1 ].Count ).toBe( 3 )
+				expect( groups[ 1 ].Type ).toBe( "database" )
+				// the latest message, and when it was first and last seen
+				expect( groups[ 1 ].Message ).toBe( "Connection refused a third time" )
+				expect( groups[ 1 ].FirstSeenAt ).toBe( TestSupport::T0 + 10000 )
+				expect( groups[ 1 ].LastSeenAt ).toBe( TestSupport::T0 + 50000 )
+				expect( variables.svc.errors.sampleCount( groups[ 1 ].Id ) ).toBe( 3 )
+			} )
+
+			it( "keeps different fingerprints apart", () => {
+				send( [ TestSupport::error(), TestSupport::error( fingerprint = "1111111111111111111111111111111111111111", message = "Something else" ) ] )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM ErrorGroups" ).Total ).toBe( 2 )
+			} )
+
+			it( "keeps the same fingerprint on two servers apart", () => {
+				var other = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21"
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration( other, "second" ) )
+				send( [ TestSupport::error() ] )
+				send( [ TestSupport::error() ], other )
+				var groups = variables.svc.db.rows( "SELECT * FROM ErrorGroups" )
+				expect( groups.len() ).toBe( 2 )
+				expect( groups[ 1 ].Count ).toBe( 1 )
+				expect( groups[ 2 ].Count ).toBe( 1 )
+			} )
+
+			it( "keeps only the newest samples of a group, and still counts them all", () => {
+				for ( var i = 1; i <= 8; i++ ) {
+					send( [ TestSupport::error( message = "occurrence #i#" ) ] )
+				}
+				var group = variables.svc.db.row( "SELECT * FROM ErrorGroups" )
+				expect( group.Count ).toBe( 8 )
+				var samples = variables.svc.db.rows( "SELECT Message FROM Errors WHERE ErrorGroupId = ? ORDER BY Id", [ group.Id ] )
+				expect( samples.len() ).toBe( 5 )
+				expect( samples[ 1 ].Message ).toBe( "occurrence 4" )
+				expect( samples[ 5 ].Message ).toBe( "occurrence 8" )
+			} )
+
+			it( "enforces the cap within one heartbeat too, and per group", () => {
+				var batch = []
+				for ( var i = 1; i <= 7; i++ ) {
+					batch.append( TestSupport::error( message = "a #i#" ) )
+				}
+				batch.append( TestSupport::error( fingerprint = "2222222222222222222222222222222222222222", message = "b 1" ) )
+				send( batch )
+				var a = variables.svc.db.row( "SELECT Id FROM ErrorGroups WHERE Fingerprint = ?", [ "a9993e364706816aba3e25717850c26c9cd0d89d" ] )
+				var b = variables.svc.db.row( "SELECT Id FROM ErrorGroups WHERE Fingerprint = ?", [ "2222222222222222222222222222222222222222" ] )
+				expect( variables.svc.errors.sampleCount( a.Id ) ).toBe( 5 )
+				expect( variables.svc.errors.sampleCount( b.Id ) ).toBe( 1 )
+			} )
+
+			it( "stores a sample's detail, stack trace and context", () => {
+				send( [ TestSupport::error() ] )
+				var groupId = variables.svc.db.row( "SELECT Id FROM ErrorGroups" ).Id
+				var sample  = variables.svc.errors.group( groupId ).samples[ 1 ]
+				expect( sample.detail ).toBe( "while running SELECT 1" )
+				expect( sample.stackTrace ).toBe( "services.Db.query (Db.bx:21)" )
+				expect( sample.context.route ).toBe( "GET /api/feeds/:id" )
+				expect( sample.occurredAt ).toBe( TestSupport::T0 + 10000 )
+			} )
+
+			it( "counts a heartbeat's errors, and those the agent dropped, toward the last 24 hours", () => {
+				var beat = TestSupport::heartbeat( errors = [ TestSupport::error(), TestSupport::error() ] )
+				beat.droppedErrors = 3
+				TestSupport::ingest( variables.app, "/heartbeat", beat )
+				expect( variables.svc.heartbeats.errorCountsSince( TestSupport::T0 - 86400000 )[ variables.serverId ] ).toBe( 5 )
+				expect( variables.svc.heartbeats.errorCountSince( variables.serverId, TestSupport::T0 + 1 ) ).toBe( 0 )
+			} )
+
+		} )
+	}
+
+}

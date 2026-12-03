@@ -1,0 +1,165 @@
+import tests.helpers.TestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "The dashboard API", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+			} )
+
+			it( "needs a login for everything but the session and login routes", () => {
+				for ( var path in [ "/api/ui/servers", "/api/ui/servers/abc", "/api/ui/errors", "/api/ui/errors/abc" ] ) {
+					expect( variables.app.inject( path ).statusCode ).toBe( 401 )
+				}
+				var open = variables.app.inject( "/api/ui/session" )
+				expect( open.statusCode ).toBe( 200 )
+				expect( open.json().authenticated ).toBeFalse()
+			} )
+
+			it( "does not take an ingest API key as a login", () => {
+				var res = variables.app.inject( { url: "/api/ui/servers", headers: { "Authorization": "Bearer " & TestSupport::API_KEY } } )
+				expect( res.statusCode ).toBe( 401 )
+			} )
+
+			it( "logs in with the admin username and password, and out again", () => {
+				var session = TestSupport::login( variables.app )
+				expect( session.statusCode ).toBe( 200 )
+				var me = variables.app.inject( { url: "/api/ui/session", cookies: session.cookies } )
+				expect( me.json().authenticated ).toBeTrue()
+				expect( me.json().user ).toBe( "admin" )
+				expect( variables.app.inject( { url: "/api/ui/servers", cookies: session.cookies } ).statusCode ).toBe( 200 )
+
+				var out = variables.app.inject( { method: "POST", url: "/api/ui/logout", cookies: session.cookies, headers: { "X-CSRF-Token": session.csrfToken } } )
+				expect( out.statusCode ).toBe( 204 )
+				expect( variables.app.inject( { url: "/api/ui/servers", cookies: session.cookies } ).statusCode ).toBe( 401 )
+			} )
+
+			it( "refuses a wrong password, a wrong username, and a login with no CSRF token", () => {
+				var first = variables.app.inject( "/api/ui/session" )
+				var tryLogin = ( struct body, boolean withToken = true ) => variables.app.inject( {
+					method  : "POST",
+					url     : "/api/ui/login",
+					cookies : first.cookies,
+					headers : withToken ? { "X-CSRF-Token": first.json().csrfToken } : {},
+					body    : body
+				} ).statusCode
+				expect( tryLogin( { username: "admin", password: "wrong" } ) ).toBe( 401 )
+				expect( tryLogin( { username: "root", password: TestSupport::ADMIN_PASSWORD } ) ).toBe( 401 )
+				expect( tryLogin( { username: "admin", password: "" } ) ).toBe( 401 )
+				expect( tryLogin( { username: "admin", password: TestSupport::ADMIN_PASSWORD }, false ) ).toBe( 403 )
+			} )
+
+			it( "sets the session cookie HttpOnly and SameSite=Lax", () => {
+				var first  = variables.app.inject( "/api/ui/session" )
+				var cookie = first.setCookies.filter( ( line ) => line.findNoCase( "bxmonitor.sid=" ) == 1 )[ 1 ]
+				expect( cookie ).toInclude( "HttpOnly" )
+				expect( cookie ).toInclude( "SameSite=Lax" )
+				expect( cookie ).notToInclude( "Secure" )
+			} )
+
+			it( "lists servers with their state, latest numbers and errors in the last 24 hours", () => {
+				var session = TestSupport::login( variables.app )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration( "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21", "a-quiet-one" ) )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+
+				var list = variables.app.inject( { url: "/api/ui/servers", cookies: session.cookies } ).json()
+				expect( list.now ).toBe( TestSupport::T0 )
+				expect( list.servers.len() ).toBe( 2 )
+				// by name
+				expect( list.servers[ 1 ].name ).toBe( "a-quiet-one" )
+				expect( list.servers[ 1 ].errors24h ).toBe( 0 )
+				expect( list.servers[ 1 ].latest.keyExists( "heapUsed" ) ).toBeFalse()
+
+				var s = list.servers[ 2 ]
+				expect( s.name ).toBe( "feedhouse-prod" )
+				expect( s.state ).toBe( "online" )
+				expect( s.reportedStatus ).toBe( "ok" )
+				expect( s.environment ).toBe( "production" )
+				expect( s.tags ).toBe( [ "boxexpress", "docker" ] )
+				expect( s.uptimeSec ).toBe( 3630 )
+				expect( s.latest.heapUsed ).toBe( 268435456 )
+				expect( s.latest.heapMax ).toBe( 1073741824 )
+				expect( s.lastSeenAt ).toBe( TestSupport::T0 )
+				expect( s.errors24h ).toBe( 1 )
+			} )
+
+			it( "shows a server's runtime, checks, series, top routes and error groups", () => {
+				var session  = TestSupport::login( variables.app )
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				variables.svc.clock.advance( 30000 )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				variables.svc.clock.advance( 600000 )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+
+				var detail = variables.app.inject( { url: "/api/ui/servers/" & serverId, cookies: session.cookies } ).json()
+				expect( detail.server.runtime.boxlangVersion ).toBe( "1.19.0" )
+				expect( detail.server.modules[ 1 ].name ).toBe( "bx-mysql" )
+				expect( detail.checks[ 1 ].name ).toBe( "datasource:main" )
+				// two heartbeats in the first 5-minute bucket, one in a later one
+				expect( detail.series.len() ).toBe( 2 )
+				expect( detail.series[ 1 ].requestCount ).toBe( 240 )
+				expect( detail.series[ 1 ].p95Ms ).toBe( 61.5 )
+				expect( detail.series[ 2 ].requestCount ).toBe( 120 )
+				expect( detail.topRoutes[ 1 ].route ).toBe( "GET /api/feeds/:id" )
+				expect( detail.topRoutes[ 1 ].count ).toBe( 300 )
+				expect( detail.topRoutes[ 1 ].errorCount ).toBe( 6 )
+				expect( detail.topRoutes[ 2 ].route ).toBe( "GET /api/items" )
+				expect( detail.errorGroups.len() ).toBe( 1 )
+
+				expect( variables.app.inject( { url: "/api/ui/servers/nope", cookies: session.cookies } ).statusCode ).toBe( 404 )
+			} )
+
+			it( "lists error groups across servers, most recently seen first, and a group's samples", () => {
+				var session = TestSupport::login( variables.app )
+				var other   = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21"
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration( other, "second" ) )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error( occurredAt = "2026-12-03T20:00:10Z" ) ] ) )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( other, [ TestSupport::error( occurredAt = "2026-12-03T20:00:20Z" ) ] ) )
+
+				var groups = variables.app.inject( { url: "/api/ui/errors", cookies: session.cookies } ).json().groups
+				expect( groups.len() ).toBe( 2 )
+				expect( groups[ 1 ].serverName ).toBe( "second" )
+				expect( groups[ 2 ].serverName ).toBe( "feedhouse-prod" )
+
+				var group = variables.app.inject( { url: "/api/ui/errors/" & groups[ 1 ].id, cookies: session.cookies } ).json()
+				expect( group.samples.len() ).toBe( 1 )
+				expect( group.samples[ 1 ].stackTrace ).toBe( "services.Db.query (Db.bx:21)" )
+				expect( variables.app.inject( { url: "/api/ui/errors/nope", cookies: session.cookies } ).statusCode ).toBe( 404 )
+			} )
+
+			it( "answers unknown API paths with JSON, not the dashboard page", () => {
+				var res = variables.app.inject( "/api/nope" )
+				expect( res.statusCode ).toBe( 404 )
+				expect( res.json().code ).toBe( "not_found" )
+			} )
+
+		} )
+
+		describe( "Starting up", () => {
+
+			it( "refuses to run without API keys or without an admin login", () => {
+				var Bootstrap = createObject( "services.Bootstrap" )
+				var none = Bootstrap.problems( Bootstrap.loadSettings( { ingest: { apiKeys: [] }, admin: { user: "", password: "" } } ) )
+				expect( none.len() ).toBe( 2 )
+				expect( none[ 1 ] ).toInclude( "MONITOR_API_KEYS" )
+				expect( none[ 2 ] ).toInclude( "MONITOR_ADMIN_PASSWORD" )
+
+				expect( () => Bootstrap.build( Bootstrap.loadSettings( { ingest: { apiKeys: [] }, admin: { user: "a", password: "b" } } ) ) ).toThrow( "Bootstrap.Settings" )
+				expect( Bootstrap.problems( Bootstrap.loadSettings( { ingest: { apiKeys: [ "k" ] }, admin: { user: "a", password: "b" } } ) ).len() ).toBe( 0 )
+			} )
+
+		} )
+	}
+
+}

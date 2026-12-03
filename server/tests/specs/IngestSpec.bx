@@ -1,0 +1,171 @@
+import tests.helpers.TestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services( { server: { maxBodyBytes: 4096 } } )
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "The ingest API", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+			} )
+
+			it( "registers a server and tells it how often to heartbeat", () => {
+				var res = TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				expect( res.statusCode ).toBe( 200 )
+				expect( res.json().heartbeatIntervalSec ).toBe( 30 )
+				expect( len( res.json().serverId ) ).toBe( 36 )
+
+				var row = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID )
+				expect( row.Id ).toBe( res.json().serverId )
+				expect( row.Name ).toBe( "feedhouse-prod" )
+				expect( row.Environment ).toBe( "production" )
+				expect( jsonDeserialize( row.Tags ) ).toBe( [ "boxexpress", "docker" ] )
+				expect( row.BoxlangVersion ).toBe( "1.19.0" )
+				expect( row.RuntimeType ).toBe( "miniserver" )
+				expect( jsonDeserialize( row.Modules )[ 1 ].name ).toBe( "bx-mysql" )
+				expect( row.StartedAt ).toBe( TestSupport::T0 - 3600000 )
+				expect( row.RegisteredAt ).toBe( TestSupport::T0 )
+				expect( row.HeartbeatIntervalSec ).toBe( 30 )
+			} )
+
+			it( "updates the same server when an agent registers again", () => {
+				var first = TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				variables.svc.clock.advance( 60000 )
+				var again = TestSupport::ingest( variables.app, "/register", TestSupport::registration( name = "feedhouse-renamed" ) )
+
+				expect( again.statusCode ).toBe( 200 )
+				expect( again.json().serverId ).toBe( first.json().serverId )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Servers" ).Total ).toBe( 1 )
+				var row = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID )
+				expect( row.Name ).toBe( "feedhouse-renamed" )
+				expect( row.RegisteredAt ).toBe( TestSupport::T0 + 60000 )
+			} )
+
+			it( "treats an agentId's case as the same agent", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration( agentId = ucase( TestSupport::AGENT_ID ) ) )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Servers" ).Total ).toBe( 1 )
+			} )
+
+			it( "stores a heartbeat and answers 204", () => {
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				variables.svc.clock.advance( 30000 )
+				var res = TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( res.statusCode ).toBe( 204 )
+				expect( res.body ).toBe( "" )
+
+				var beat = variables.svc.db.row( "SELECT * FROM Heartbeats WHERE ServerId = ?", [ serverId ] )
+				expect( beat.ReceivedAt ).toBe( TestSupport::T0 + 30000 )
+				expect( beat.Status ).toBe( "ok" )
+				expect( beat.HeapUsed ).toBe( 268435456 )
+				expect( beat.HeapMax ).toBe( 1073741824 )
+				expect( beat.NonHeapUsed ).toBe( 94371840 )
+				expect( beat.ThreadCount ).toBe( 41 )
+				expect( beat.CpuLoad ).toBe( 0.12 )
+				expect( beat.RequestCount ).toBe( 120 )
+				expect( beat.RequestErrorCount ).toBe( 2 )
+				expect( beat.P50Ms ).toBe( 8 )
+				expect( beat.P95Ms ).toBe( 61.5 )
+				expect( jsonDeserialize( beat.Checks )[ 1 ].name ).toBe( "datasource:main" )
+				expect( jsonDeserialize( beat.Routes ).len() ).toBe( 2 )
+
+				var row = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID )
+				expect( row.LastHeartbeatAt ).toBe( TestSupport::T0 + 30000 )
+				expect( row.LastReportedStatus ).toBe( "ok" )
+				expect( row.UptimeSec ).toBe( 3630 )
+			} )
+
+			it( "takes a heartbeat with no requests block", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var beat = TestSupport::heartbeat()
+				beat.delete( "requests" )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beat ).statusCode ).toBe( 204 )
+				var stored = variables.svc.db.row( "SELECT * FROM Heartbeats" )
+				expect( stored.RequestCount ).toBe( "" )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE RequestCount IS NULL AND P95Ms IS NULL" ).Total ).toBe( 1 )
+				expect( jsonDeserialize( stored.Routes ) ).toBe( [] )
+			} )
+
+			it( "answers 409 to a heartbeat from an agent it doesn't know", () => {
+				var res = TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( res.statusCode ).toBe( 409 )
+				expect( res.json().code ).toBe( "conflict" )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 0 )
+			} )
+
+			it( "marks a server stopped on deregister", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				variables.svc.clock.advance( 5000 )
+				var res = TestSupport::ingest( variables.app, "/deregister", { protocolVersion: 1, agentId: TestSupport::AGENT_ID, reason: "shutdown" } )
+				expect( res.statusCode ).toBe( 204 )
+				var row = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID )
+				expect( row.StoppedAt ).toBe( TestSupport::T0 + 5000 )
+				expect( row.StopReason ).toBe( "shutdown" )
+			} )
+
+			it( "accepts a deregister from an agent it doesn't know", () => {
+				var res = TestSupport::ingest( variables.app, "/deregister", { protocolVersion: 1, agentId: TestSupport::AGENT_ID, reason: "shutdown" } )
+				expect( res.statusCode ).toBe( 204 )
+			} )
+
+			it( "answers 401 without a key, with a wrong key, and on every route", () => {
+				for ( var path in [ "/register", "/heartbeat", "/deregister" ] ) {
+					expect( TestSupport::ingest( variables.app, path, TestSupport::registration(), "" ).statusCode ).toBe( 401 )
+					expect( TestSupport::ingest( variables.app, path, TestSupport::registration(), "not-a-key" ).statusCode ).toBe( 401 )
+					expect( TestSupport::ingest( variables.app, path, TestSupport::registration(), "test-key-on" ).statusCode ).toBe( 401 )
+				}
+				var basic = variables.app.inject( { method: "POST", url: "/api/v1/register", headers: { "Authorization": "Basic " & TestSupport::API_KEY }, body: TestSupport::registration() } )
+				expect( basic.statusCode ).toBe( 401 )
+				expect( basic.json().code ).toBe( "unauthorized" )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Servers" ).Total ).toBe( 0 )
+			} )
+
+			it( "accepts any of the configured keys", () => {
+				expect( TestSupport::ingest( variables.app, "/register", TestSupport::registration(), TestSupport::OTHER_API_KEY ).statusCode ).toBe( 200 )
+			} )
+
+			it( "answers 426 naming the versions it supports to another protocol version", () => {
+				for ( var path in [ "/register", "/heartbeat", "/deregister" ] ) {
+					var body = TestSupport::registration()
+					body.protocolVersion = 2
+					var res = TestSupport::ingest( variables.app, path, body )
+					expect( res.statusCode ).toBe( 426 )
+					expect( res.json().supportedVersions ).toBe( [ 1 ] )
+				}
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Servers" ).Total ).toBe( 0 )
+			} )
+
+			it( "answers 400 to a payload with no protocolVersion, no agentId or no name", () => {
+				var noVersion = TestSupport::registration()
+				noVersion.delete( "protocolVersion" )
+				expect( TestSupport::ingest( variables.app, "/register", noVersion ).statusCode ).toBe( 400 )
+
+				var badAgent = TestSupport::registration( agentId = "not-a-uuid" )
+				expect( TestSupport::ingest( variables.app, "/register", badAgent ).statusCode ).toBe( 400 )
+
+				var noName = TestSupport::registration( name = "" )
+				expect( TestSupport::ingest( variables.app, "/register", noName ).statusCode ).toBe( 400 )
+			} )
+
+			it( "answers 413 to a body over the size cap", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var beat = TestSupport::heartbeat( errors = [ TestSupport::error( message = repeatString( "x", 8000 ) ) ] )
+				var res  = TestSupport::ingest( variables.app, "/heartbeat", beat )
+				expect( res.statusCode ).toBe( 413 )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 0 )
+
+				// the same heartbeat with the error bodies dropped goes through, which is what the protocol has the agent do
+				beat.errors = []
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beat ).statusCode ).toBe( 204 )
+			} )
+
+		} )
+	}
+
+}

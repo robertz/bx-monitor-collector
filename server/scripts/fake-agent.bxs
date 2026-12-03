@@ -1,0 +1,223 @@
+/**
+ * Pretends to be several servers running the bx-monitor module, so the
+ * dashboard has something to show without the real emitter. It speaks
+ * docs/PROTOCOL.md over HTTP and needs nothing from this project but BoxLang.
+ *
+ *   boxlang scripts/fake-agent.bxs [--url=http://localhost:8080] [--key=<api key>] [--servers=6]
+ *
+ * The key defaults to the first of MONITOR_API_KEYS. Of the servers:
+ *   - the last one goes silent after a few heartbeats (it turns stale, then lost)
+ *   - the one before it deregisters after a few heartbeats (stopped)
+ *   - the one before that skips most of its heartbeats (in and out of stale)
+ *   - the rest keep going, some reporting degraded checks and errors
+ * Runs until stopped (Ctrl+C), deregistering the servers still up as it goes.
+ */
+options = { url: "http://localhost:8080", key: listFirst( getSystemSetting( "MONITOR_API_KEYS", "" ) ).trim(), servers: 6 }
+for ( arg in cliGetArgs().positionals ?: [] ) {
+	// --name=value arrives as an option on most launchers and as a positional on some
+	if ( reFind( "^--\w+=", arg ) ) {
+		options[ listFirst( arg.replace( "--", "" ), "=" ) ] = listRest( arg, "=" )
+	}
+}
+options.append( ( cliGetArgs().options ?: {} ).filter( ( name, value ) => [ "url", "key", "servers" ].contains( lcase( name ) ) ) )
+options.servers = max( 1, int( val( options.servers ) ) )
+options.url     = reReplace( options.url, "/+$", "" )
+if ( !len( options.key ) ) {
+	println( "No API key: pass --key=<one of the collector's MONITOR_API_KEYS> or set MONITOR_API_KEYS" )
+	createObject( "java", "java.lang.System" ).exit( 1 )
+}
+
+NAMES        = [ "feedhouse-prod", "dismalthreads-prod", "kisdigital-prod", "feedhouse-staging", "billing-worker", "legacy-intranet", "reports-batch", "search-indexer" ]
+ENVIRONMENTS = [ "production", "production", "production", "staging", "production", "production", "staging", "development" ]
+TAG_SETS     = [ [ "boxexpress", "docker" ], [ "boxexpress", "docker" ], [ "ssg" ], [ "boxexpress" ], [ "worker", "docker" ], [ "commandbox", "legacy" ], [ "worker" ], [ "boxexpress", "search" ] ]
+RUNTIMES     = [ "miniserver", "miniserver", "cli", "miniserver", "cli", "commandbox", "cli", "miniserver" ]
+ROUTES       = [ "GET /api/feeds/:id", "GET /api/items", "POST /api/items/:id/read", "GET /api/folders", "POST /api/auth/login", "GET /api/search" ]
+SAMPLE_ERRORS = [
+	{ type: "database", message: "Communications link failure: the last packet sent successfully to the server was 0 milliseconds ago", frames: [ "services.Db.query (services/Db.bx:21)", "services.FeedStore.find (services/FeedStore.bx:88)", "routes.FeedRoutes.lambda (routes/FeedRoutes.bx:41)" ] },
+	{ type: "expression", message: "The key [title] was not found in the struct", frames: [ "services.FeedParser.entry (services/FeedParser.bx:132)", "services.FeedUpdater.update (services/FeedUpdater.bx:57)" ] },
+	{ type: "Api.Timeout", message: "Fetching https://example.com/feed.xml timed out after 8 seconds", frames: [ "services.FeedFetcher.fetch (services/FeedFetcher.bx:74)", "services.FeedUpdater.update (services/FeedUpdater.bx:49)" ] },
+	{ type: "java.lang.OutOfMemoryError", message: "Java heap space", frames: [ "services.ImageProxy.resize (services/ImageProxy.bx:203)", "routes.MediaRoutes.lambda (routes/MediaRoutes.bx:18)" ] }
+]
+
+httpClient = createObject( "java", "java.net.http.HttpClient" ).newHttpClient()
+random   = createObject( "java", "java.util.concurrent.ThreadLocalRandom" )
+startedAt = createObject( "java", "java.lang.System" ).currentTimeMillis()
+
+function post( required string path, required struct body ) {
+	var outgoing = createObject( "java", "java.net.http.HttpRequest" ).newBuilder()
+		.uri( createObject( "java", "java.net.URI" ).create( options.url & "/api/v1" & arguments.path ) )
+		.header( "Content-Type", "application/json" )
+		.header( "Authorization", "Bearer " & options.key )
+		.timeout( createObject( "java", "java.time.Duration" ).ofSeconds( 5 ) )
+		.POST( createObject( "java", "java.net.http.HttpRequest$BodyPublishers" ).ofString( jsonSerialize( arguments.body ) ) )
+		.build()
+	var response = httpClient.send( outgoing, createObject( "java", "java.net.http.HttpResponse$BodyHandlers" ).ofString() )
+	return { status: response.statusCode(), body: response.body() }
+}
+
+function isoNow() {
+	return createObject( "java", "java.time.Instant" ).now().truncatedTo( createObject( "java", "java.time.temporal.ChronoUnit" ).SECONDS ).toString()
+}
+
+function between( required numeric low, required numeric high ) {
+	return random.current().nextInt( int( arguments.low ), int( arguments.high ) + 1 )
+}
+
+function register( required struct agent ) {
+	var answer = post( "/register", {
+		protocolVersion : 1,
+		agentId         : arguments.agent.agentId,
+		name            : arguments.agent.name,
+		environment     : arguments.agent.environment,
+		tags            : arguments.agent.tags,
+		host            : arguments.agent.name & ".internal",
+		runtime         : { boxlangVersion: "1.19.0", javaVersion: "21.0.5", os: "Linux 6.8", runtimeType: arguments.agent.runtimeType },
+		modules         : [ { name: "bx-monitor", version: "0.1.0" }, { name: "boxlang-express", version: "0.2.31" }, { name: "bx-mysql", version: "1.2.0" } ],
+		startedAt       : isoNow(),
+		agentVersion    : "0.1.0"
+	} )
+	if ( answer.status != 200 ) {
+		println( "register #arguments.agent.name#: HTTP #answer.status# #answer.body#" )
+		if ( answer.status == 401 ) {
+			createObject( "java", "java.lang.System" ).exit( 1 )
+		}
+		return 30
+	}
+	return jsonDeserialize( answer.body ).heartbeatIntervalSec
+}
+
+function heartbeat( required struct agent ) {
+	var a      = arguments.agent
+	var checks = [ { name: "datasource:main", status: "ok", latencyMs: between( 1, 6 ), detail: "" } ]
+	if ( a.role == "degraded" ) {
+		checks.append( { name: "cache:sessions", status: "degraded", latencyMs: between( 180, 420 ), detail: "slow: over 150 ms" } )
+	}
+	var byRoute = ROUTES.map( ( route ) => {
+		var count = between( 0, 60 )
+		return { route: route, count: count, errorCount: count > 40 ? between( 0, 3 ) : 0, p95Ms: between( 12, 140 ) }
+	} )
+	var total  = byRoute.reduce( ( sum, r ) => sum + r.count, 0 )
+	var failed = byRoute.reduce( ( sum, r ) => sum + r.errorCount, 0 )
+	// a heap that climbs and is collected, around a level of its own
+	a.heap = a.heap + between( 5, 40 ) * 1048576
+	if ( a.heap > a.heapMax * 0.8 ) {
+		a.heap = a.heapMax * between( 20, 35 ) / 100
+	}
+	var errors = []
+	if ( a.role == "degraded" || between( 1, 12 ) == 1 ) {
+		var e = SAMPLE_ERRORS[ between( 1, SAMPLE_ERRORS.len() ) ]
+		errors.append( {
+			occurredAt  : isoNow(),
+			fingerprint : lcase( hash( e.type & e.frames.toList( "|" ), "SHA-1" ) ),
+			type        : e.type,
+			message     : e.message,
+			detail      : "",
+			stackTrace  : e.type & ": " & e.message & char( 10 ) & e.frames.map( ( f ) => "	at " & f ).toList( char( 10 ) ),
+			context     : { route: ROUTES[ between( 1, ROUTES.len() ) ], method: "GET" }
+		} )
+	}
+	a.beats++
+	var body = {
+		protocolVersion : 1,
+		agentId         : a.agentId,
+		sentAt          : isoNow(),
+		uptimeSec       : int( ( createObject( "java", "java.lang.System" ).currentTimeMillis() - startedAt ) / 1000 ),
+		status          : a.role == "degraded" ? "degraded" : "ok",
+		jvm             : { heapUsedBytes: int( a.heap ), heapMaxBytes: a.heapMax, nonHeapUsedBytes: between( 80, 120 ) * 1048576, threadCount: between( 30, 60 ), processCpuLoad: between( 2, 45 ) / 100 },
+		checks          : checks,
+		errors          : errors,
+		droppedErrors   : 0
+	}
+	// workers see no requests, so they send none (the block is optional)
+	if ( !a.tags.contains( "worker" ) ) {
+		body.requests = { count: total, errorCount: failed, p50Ms: between( 4, 20 ), p95Ms: between( 30, 160 ), byRoute: byRoute }
+	}
+	var answer = post( "/heartbeat", body )
+	if ( answer.status == 409 ) {
+		// the collector doesn't know this agent (its database was wiped): register again and resend
+		register( a )
+		answer = post( "/heartbeat", body )
+	}
+	if ( answer.status != 204 ) {
+		println( "heartbeat #a.name#: HTTP #answer.status# #answer.body#" )
+	}
+}
+
+agents = []
+for ( i = 1; i <= options.servers; i++ ) {
+	slot = ( ( i - 1 ) % NAMES.len() ) + 1
+	role = "steady"
+	if ( i == options.servers && options.servers >= 2 ) {
+		role = "silent"
+	} else if ( i == options.servers - 1 && options.servers >= 3 ) {
+		role = "deregisters"
+	} else if ( i == options.servers - 2 && options.servers >= 4 ) {
+		role = "flaky"
+	} else if ( i == 2 ) {
+		role = "degraded"
+	}
+	heapMax = [ 536870912, 1073741824, 2147483648 ][ ( i % 3 ) + 1 ]
+	agents.append( {
+		// the same id every run, as a real agent keeps its own across restarts
+		agentId     : lcase( reReplace( hash( "fake-agent-" & i, "MD5" ), "^(.{8})(.{4})(.{4})(.{4})(.{12})$", "\1-\2-\3-\4-\5" ) ),
+		name        : NAMES[ slot ] & ( i > NAMES.len() ? "-" & i : "" ),
+		environment : ENVIRONMENTS[ slot ],
+		tags        : TAG_SETS[ slot ],
+		runtimeType : RUNTIMES[ slot ],
+		role        : role,
+		heapMax     : heapMax,
+		heap        : heapMax * 0.3,
+		beats       : 0,
+		done        : false
+	} )
+}
+
+interval = 30
+for ( agent in agents ) {
+	interval = register( agent )
+}
+println( "Registered #agents.len()# fake servers with #options.url#; heartbeat every #interval#s. Ctrl+C to stop." )
+println( agents.map( ( a ) => "  #a.name# (#a.role#)" ).toList( char( 10 ) ) )
+
+// on Ctrl+C the servers still up say goodbye, as the module's onUnload does
+createObject( "java", "java.lang.Runtime" ).getRuntime().addShutdownHook( createObject( "java", "java.lang.Thread" ).init( () => {
+	for ( var a in agents ) {
+		if ( !a.done ) {
+			try {
+				post( "/deregister", { protocolVersion: 1, agentId: a.agentId, reason: "shutdown" } )
+			} catch ( any e ) {
+			}
+		}
+	}
+} ) )
+
+tick = 0
+while ( true ) {
+	tick++
+	for ( agent in agents ) {
+		if ( agent.done ) {
+			continue
+		}
+		try {
+			if ( agent.role == "silent" && agent.beats >= 3 ) {
+				agent.done = true
+				println( "#agent.name# has gone silent: stale after #interval * 2#s, lost after #interval * 5#s" )
+				continue
+			}
+			if ( agent.role == "deregisters" && agent.beats >= 3 ) {
+				post( "/deregister", { protocolVersion: 1, agentId: agent.agentId, reason: "shutdown" } )
+				agent.done = true
+				println( "#agent.name# deregistered: stopped" )
+				continue
+			}
+			// one heartbeat in four: online for two intervals after it, stale for the other two
+			if ( agent.role == "flaky" && tick % 4 != 1 ) {
+				continue
+			}
+			heartbeat( agent )
+		} catch ( any e ) {
+			println( "#agent.name#: #e.message#" )
+		}
+	}
+	sleep( interval * 1000 )
+}
