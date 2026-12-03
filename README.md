@@ -34,7 +34,7 @@ The collector refuses to start without an API key and an admin login. It never r
 
 ### See it with sample data
 
-The dashboard is empty until a server registers. To fill it with seven pretend servers:
+The dashboard is empty until a server registers. To fill it with six pretend servers:
 
 ```bash
 docker compose exec collector boxlang scripts/fake-agent.bxs

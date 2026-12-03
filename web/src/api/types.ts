@@ -3,7 +3,7 @@ export type ReportedStatus = 'ok' | 'degraded' | 'down'
 
 export interface Session {
   authenticated: boolean
-  user: string | null
+  user?: string
   csrfToken: string
 }
 

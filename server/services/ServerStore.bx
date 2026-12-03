@@ -103,7 +103,7 @@ class {
 	static struct function view( required struct row, required numeric now, numeric errors24h = 0 ) {
 		var r     = arguments.row
 		var state = Status::compute( r, arguments.now )
-		return {
+		return Values::compact( {
 			id                   : r.Id,
 			agentId              : r.AgentId,
 			name                 : r.Name,
@@ -111,20 +111,20 @@ class {
 			tags                 : Values::json( r.Tags, [] ),
 			host                 : r.Host,
 			state                : state,
-			reportedStatus       : Values::stringOrNull( r.LastReportedStatus ),
+			reportedStatus       : Values::stringOrNull( r.LastReportedStatus ?: "" ),
 			runtime              : { boxlangVersion: r.BoxlangVersion, javaVersion: r.JavaVersion, os: r.Os, runtimeType: r.RuntimeType },
 			modules              : Values::json( r.Modules, [] ),
 			agentVersion         : r.AgentVersion,
-			startedAt            : Values::numberOrNull( r.StartedAt ),
+			startedAt            : Values::numberOrNull( r.StartedAt ?: "" ),
 			registeredAt         : r.RegisteredAt,
-			lastHeartbeatAt      : Values::numberOrNull( r.LastHeartbeatAt ),
-			lastSeenAt           : max( len( r.LastHeartbeatAt ) ? r.LastHeartbeatAt : 0, r.RegisteredAt ),
-			stoppedAt            : Values::numberOrNull( r.StoppedAt ),
-			stopReason           : Values::stringOrNull( r.StopReason ),
-			uptimeSec            : Values::numberOrNull( r.UptimeSec ),
+			lastHeartbeatAt      : Values::numberOrNull( r.LastHeartbeatAt ?: "" ),
+			lastSeenAt           : max( len( r.LastHeartbeatAt ?: "" ) ? r.LastHeartbeatAt : 0, r.RegisteredAt ),
+			stoppedAt            : Values::numberOrNull( r.StoppedAt ?: "" ),
+			stopReason           : Values::stringOrNull( r.StopReason ?: "" ),
+			uptimeSec            : Values::numberOrNull( r.UptimeSec ?: "" ),
 			heartbeatIntervalSec : r.HeartbeatIntervalSec,
 			errors24h            : arguments.errors24h,
-			latest               : {
+			latest               : Values::compact( {
 				heapUsed          : Values::numberOrNull( r.HeapUsed ?: "" ),
 				heapMax           : Values::numberOrNull( r.HeapMax ?: "" ),
 				nonHeapUsed       : Values::numberOrNull( r.NonHeapUsed ?: "" ),
@@ -134,8 +134,8 @@ class {
 				requestErrorCount : Values::numberOrNull( r.RequestErrorCount ?: "" ),
 				p50Ms             : Values::numberOrNull( r.P50Ms ?: "" ),
 				p95Ms             : Values::numberOrNull( r.P95Ms ?: "" )
-			}
-		}
+			} )
+		} )
 	}
 
 }

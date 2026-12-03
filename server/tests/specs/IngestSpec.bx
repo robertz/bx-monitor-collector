@@ -87,7 +87,6 @@ class extends="testbox.system.BaseSpec" {
 				beat.delete( "requests" )
 				expect( TestSupport::ingest( variables.app, "/heartbeat", beat ).statusCode ).toBe( 204 )
 				var stored = variables.svc.db.row( "SELECT * FROM Heartbeats" )
-				expect( stored.RequestCount ).toBe( "" )
 				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE RequestCount IS NULL AND P95Ms IS NULL" ).Total ).toBe( 1 )
 				expect( jsonDeserialize( stored.Routes ) ).toBe( [] )
 			} )

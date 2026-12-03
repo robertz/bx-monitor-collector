@@ -72,13 +72,13 @@ class {
 			GROUP BY ( ReceivedAt - ReceivedAt % #size# ) ORDER BY Bucket",
 			[ arguments.serverId, arguments.since ]
 		).map( ( r ) => {
-			return {
+			return Values::compact( {
 				at           : r.Bucket,
-				heapUsed     : Values::numberOrNull( r.HeapUsed ),
-				heapMax      : Values::numberOrNull( r.HeapMax ),
-				p95Ms        : Values::numberOrNull( r.P95Ms ),
-				requestCount : Values::numberOrNull( r.RequestCount )
-			}
+				heapUsed     : Values::numberOrNull( r.HeapUsed ?: "" ),
+				heapMax      : Values::numberOrNull( r.HeapMax ?: "" ),
+				p95Ms        : Values::numberOrNull( r.P95Ms ?: "" ),
+				requestCount : Values::numberOrNull( r.RequestCount ?: "" )
+			} )
 		} )
 	}
 

@@ -1,0 +1,101 @@
+import tests.helpers.TestSupport;
+
+/**
+ * Heartbeats arrive at once from many servers, and each is a transaction.
+ * These keep two things true: nothing is lost or half-written when they
+ * overlap, and one request's transaction holds only its own statements
+ * (see Db.inTransaction for why that needs saying under BoxExpress).
+ */
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services( { ingest: { errorSamples: 5 } } )
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Concurrent writes", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+			} )
+
+			it( "takes heartbeats from many servers at once without losing or failing any", () => {
+				var agents = [ "00000001-0000-4000-8000-000000000000", "00000002-0000-4000-8000-000000000000", "00000003-0000-4000-8000-000000000000", "00000004-0000-4000-8000-000000000000" ]
+				for ( var agentId in agents ) {
+					TestSupport::ingest( variables.app, "/register", TestSupport::registration( agentId, "load-" & agentId ) )
+				}
+				var statuses = createObject( "java", "java.util.concurrent.ConcurrentLinkedQueue" ).init()
+				var names    = []
+				for ( var t = 1; t <= 12; t++ ) {
+					names.append( "beats-#t#" )
+					bx:thread name="beats-#t#" app=variables.app agentId=agents[ ( t % 4 ) + 1 ] statuses=statuses {
+						for ( var i = 1; i <= 15; i++ ) {
+							var res = attributes.app.inject( {
+								method  : "POST",
+								url     : "/api/v1/heartbeat",
+								headers : { "Authorization": "Bearer test-key-one" },
+								body    : TestSupport::heartbeat( attributes.agentId, [ TestSupport::error() ] )
+							} )
+							attributes.statuses.add( res.statusCode )
+						}
+					}
+				}
+				bx:thread action="join" name=names.toList() timeout=60000;
+
+				var counted = {}
+				for ( var code in statuses.toArray() ) {
+					counted[ code ] = ( counted[ code ] ?: 0 ) + 1
+				}
+				expect( counted ).toBe( { "204": 180 } )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 180 )
+				// one group per server, every occurrence counted, samples still capped
+				var groups = variables.svc.db.rows( "SELECT Id, Count FROM ErrorGroups" )
+				expect( groups.len() ).toBe( 4 )
+				for ( var group in groups ) {
+					expect( group.Count ).toBe( 45 )
+					expect( variables.svc.errors.sampleCount( group.Id ) ).toBe( 5 )
+				}
+			} )
+
+			it( "keeps a transaction's uncommitted rows out of queries made meanwhile", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var serverId = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).Id
+				var db       = variables.svc.db
+				bx:thread name="slow-tx" db=db serverId=serverId {
+					attributes.db.inTransaction( () => {
+						attributes.db.execute(
+							"INSERT INTO Heartbeats ( ServerId, ReceivedAt, Status, Checks, Routes ) VALUES ( ?, ?, 'ok', '[]', '[]' )",
+							[ attributes.serverId, 1 ]
+						)
+						sleep( 600 )
+					} )
+				}
+				sleep( 250 )
+				expect( db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 0 )
+				bx:thread action="join" name="slow-tx" timeout=10000;
+				expect( db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 1 )
+			} )
+
+			it( "undoes every statement of a transaction that throws, and passes the error on", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var serverId = variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).Id
+				var db       = variables.svc.db
+				expect( () => {
+					db.inTransaction( () => {
+						db.execute( "INSERT INTO Heartbeats ( ServerId, ReceivedAt, Status, Checks, Routes ) VALUES ( ?, ?, 'ok', '[]', '[]' )", [ serverId, 1 ] )
+						throw( type = "Spec.Stop", message = "stop here" )
+					} )
+				} ).toThrow( "Spec.Stop" )
+				expect( db.row( "SELECT COUNT(*) AS Total FROM Heartbeats" ).Total ).toBe( 0 )
+			} )
+
+			it( "hands back what the transaction's work returns", () => {
+				expect( variables.svc.db.inTransaction( () => 42 ) ).toBe( 42 )
+			} )
+
+		} )
+	}
+
+}

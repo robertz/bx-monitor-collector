@@ -16,7 +16,7 @@ export default function App() {
   useEffect(() => {
     // a 401 from anywhere: the session ended, so show the login screen
     setUnauthorizedHandler(() => {
-      queryClient.setQueryData<Session>(sessionKey, (current) => (current ? { ...current, authenticated: false, user: null } : current))
+      queryClient.setQueryData<Session>(sessionKey, (current) => (current ? { ...current, authenticated: false, user: undefined } : current))
     })
   }, [queryClient])
 

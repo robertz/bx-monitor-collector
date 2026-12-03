@@ -27,11 +27,11 @@ class {
 		/** The dashboard calls this first: whether it's logged in, and the CSRF token. */
 		arguments.router.get( "/session", ( req, res ) => {
 			var user = req.session.user ?: ""
-			res.json( {
+			res.json( Values::compact( {
 				authenticated : len( user ) > 0,
 				user          : len( user ) ? user : javacast( "null", "" ),
 				csrfToken     : req.csrfToken()
-			} )
+			} ) )
 		} )
 
 		arguments.router.post( "/login", limiter, ( req, res ) => {

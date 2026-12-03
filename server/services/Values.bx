@@ -54,6 +54,20 @@ class {
 		return arguments.value
 	}
 
+	/**
+	 * The struct without its null values. A response built with it is the same
+	 * JSON whether BoxLang would have written a null as `null` or left the key
+	 * out (which depends on the modules installed): the key is always left out.
+	 */
+	static struct function compact( required struct source ) {
+		for ( var key in arguments.source.keyArray() ) {
+			if ( isNull( arguments.source[ key ] ) ) {
+				arguments.source.delete( key )
+			}
+		}
+		return arguments.source
+	}
+
 	static function stringOrNull( any value ) {
 		if ( isNull( arguments.value ) || !len( arguments.value ) ) {
 			return javacast( "null", "" )
