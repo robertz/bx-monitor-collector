@@ -79,8 +79,10 @@ class {
 		if ( ![ "sqlite", "mysql" ].contains( s.database.driver ) ) {
 			issues.append( "MONITOR_DB_DRIVER is '#s.database.driver#'; it must be sqlite or mysql (mysql also covers MariaDB)." )
 		}
-		if ( s.ingest.heartbeatIntervalSec < 1 ) {
-			issues.append( "MONITOR_HEARTBEAT_INTERVAL_SEC must be 1 or more." )
+		// bx-monitor takes 5 to 3600 seconds from a collector and falls back to 30 for anything else,
+		// which would leave it out of step with the interval the states here are worked out from
+		if ( s.ingest.heartbeatIntervalSec < 5 || s.ingest.heartbeatIntervalSec > 3600 ) {
+			issues.append( "MONITOR_HEARTBEAT_INTERVAL_SEC must be between 5 and 3600." )
 		}
 		if ( s.retention.heartbeatDays < 1 || s.retention.errorDays < 1 ) {
 			issues.append( "HEARTBEAT_RETENTION_DAYS and ERROR_RETENTION_DAYS must be 1 or more." )

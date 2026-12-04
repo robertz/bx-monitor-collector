@@ -65,10 +65,24 @@ That file starts its own MySQL 8.4. To use a database server you already run, re
 
 ## Pointing servers at it
 
-Install the `bx-monitor` module on a BoxLang server and give it:
+Install the [`bx-monitor`](https://github.com/robertz/bx-monitor) module on a BoxLang server (`install-bx-module bx-monitor`) and give it the collector's address and one of the keys in `MONITOR_API_KEYS`, in that server's `boxlang.json`:
 
-- the collector's address, for example `https://monitor.example.com`
-- one of the keys in `MONITOR_API_KEYS`
+```json
+{
+    "modules": {
+        "bxMonitor": {
+            "settings": {
+                "collectorUrl": "https://monitor.example.com",
+                "apiKey": "${env.BX_MONITOR_KEY}",
+                "serverName": "feedhouse-prod",
+                "environment": "production"
+            }
+        }
+    }
+}
+```
+
+`collectorUrl` is the collector's base address, without `/api/v1`. The module's own README covers the rest of its settings, health checks and redaction.
 
 The server registers when it starts and heartbeats at the interval the collector tells it. Everything it sends is described in [docs/PROTOCOL.md](docs/PROTOCOL.md), which is all you need to write your own emitter or your own collector.
 
@@ -86,7 +100,7 @@ All settings are environment variables. `.env.example` lists them with comments.
 | `MONITOR_DB_DRIVER` | `sqlite` | `sqlite` or `mysql` (also MariaDB). |
 | `MONITOR_DB_PATH` | `/data/monitor.db` in Docker | SQLite database file. |
 | `MONITOR_DB_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` | `127.0.0.1`, `3306`, `bxmonitor`, `root`, empty | MySQL connection. |
-| `MONITOR_HEARTBEAT_INTERVAL_SEC` | `30` | Interval agents are told to heartbeat at. `stale` and `lost` are 2× and 5× this. |
+| `MONITOR_HEARTBEAT_INTERVAL_SEC` | `30` | Interval agents are told to heartbeat at, 5 to 3600 seconds (the range `bx-monitor` accepts). `stale` and `lost` are 2× and 5× this. |
 | `HEARTBEAT_RETENTION_DAYS` | `7` | Heartbeats older than this are deleted. |
 | `ERROR_RETENTION_DAYS` | `30` | Error samples older than this, and error groups not seen for this long, are deleted. |
 | `MONITOR_ERROR_SAMPLES` | `20` | Samples (stack trace and context) kept per error group. The count keeps every occurrence. |

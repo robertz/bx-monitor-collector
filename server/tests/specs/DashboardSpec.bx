@@ -366,6 +366,18 @@ class extends="testbox.system.BaseSpec" {
 				expect( Bootstrap.problems( Bootstrap.loadSettings( { ingest: { apiKeys: [ "k" ] }, admin: { user: "a", password: "b" } } ) ).len() ).toBe( 0 )
 			} )
 
+			it( "refuses a heartbeat interval the bx-monitor module would not follow", () => {
+				var Bootstrap = createObject( "services.Bootstrap" )
+				var problemsAt = ( numeric seconds ) => Bootstrap.problems( Bootstrap.loadSettings( {
+					ingest : { apiKeys: [ "k" ], heartbeatIntervalSec: seconds },
+					admin  : { user: "a", password: "b" }
+				} ) )
+				expect( problemsAt( 4 )[ 1 ] ).toInclude( "MONITOR_HEARTBEAT_INTERVAL_SEC" )
+				expect( problemsAt( 3601 )[ 1 ] ).toInclude( "MONITOR_HEARTBEAT_INTERVAL_SEC" )
+				expect( problemsAt( 5 ).len() ).toBe( 0 )
+				expect( problemsAt( 3600 ).len() ).toBe( 0 )
+			} )
+
 		} )
 	}
 
