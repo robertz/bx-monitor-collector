@@ -2,7 +2,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { logout, setUnauthorizedHandler } from './api/client'
-import { sessionKey, useSession } from './api/hooks'
+import { sessionKey, useServers, useSession } from './api/hooks'
+import { useTabStatus } from './lib/tabStatus'
 import type { Session } from './api/types'
 import ErrorsPage from './pages/ErrorsPage'
 import LoginPage from './pages/LoginPage'
@@ -42,6 +43,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <TabStatus />
       <header className="topbar">
         <span className="brand">
           <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
@@ -72,4 +74,10 @@ export default function App() {
       </main>
     </div>
   )
+}
+
+function TabStatus() {
+  const servers = useServers()
+  useTabStatus(servers.data?.servers)
+  return null
 }

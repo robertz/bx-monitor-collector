@@ -1,20 +1,54 @@
+import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useServers } from '../api/hooks'
 import type { Server } from '../api/types'
 import HeapBar from '../components/HeapBar'
 import StatusPill from '../components/StatusPill'
 import { useCollectorNow } from '../lib/clock'
-import { ago, count, duration } from '../lib/format'
+import { ago, count, duration, millis, percent } from '../lib/format'
 
-/** Trouble first: lost, then stale, then online, with stopped last; by name within each. */
+/** Trouble first: lost, then stale, then online, with stopped last. */
 const ORDER = { lost: 0, stale: 1, online: 2, stopped: 3 } as const
+const REPORTED = { down: 0, degraded: 1, ok: 2 } as const
+
+const SORTS = {
+  status: {
+    label: 'Status',
+    compare: (a: Server, b: Server) => ORDER[a.state] - ORDER[b.state] || REPORTED[a.reportedStatus ?? 'ok'] - REPORTED[b.reportedStatus ?? 'ok'],
+  },
+  name: { label: 'Name', compare: () => 0 },
+  errors: { label: 'Errors, 24 h', compare: (a: Server, b: Server) => b.errors24h - a.errors24h },
+  heap: { label: 'Heap used', compare: (a: Server, b: Server) => heapFraction(b) - heapFraction(a) },
+  seen: { label: 'Last seen', compare: (a: Server, b: Server) => b.lastSeenAt - a.lastSeenAt },
+} as const
+type SortName = keyof typeof SORTS
+
+const VIEW_KEY = 'bxmonitor.serversView'
+
+function heapFraction(server: Server): number {
+  const { heapUsed, heapMax } = server.latest
+  return heapUsed !== undefined && heapMax ? heapUsed / heapMax : -1
+}
+
+function isTalking(server: Server): boolean {
+  return server.state === 'online' || server.state === 'stale'
+}
+
+/** Still counting for a server that's talking; for one that isn't, what it last reported. */
+function uptimeOf(server: Server, now: number): number | undefined {
+  if (server.uptimeSec === undefined || server.lastHeartbeatAt === undefined) return undefined
+  return isTalking(server) ? server.uptimeSec + (now - server.lastHeartbeatAt) / 1000 : server.uptimeSec
+}
 
 export default function ServersPage() {
   const servers = useServers()
   const now = useCollectorNow(servers.data?.now, servers.dataUpdatedAt)
   const [params, setParams] = useSearchParams()
+  const [view, setView] = useState<'cards' | 'table'>(() => (localStorage.getItem(VIEW_KEY) === 'table' ? 'table' : 'cards'))
   const environment = params.get('env') ?? ''
   const tag = params.get('tag') ?? ''
+  const search = params.get('q') ?? ''
+  const sort: SortName = (params.get('sort') ?? '') in SORTS ? (params.get('sort') as SortName) : 'status'
 
   if (servers.isPending) {
     return <p className="page-note">Loading servers…</p>
@@ -45,16 +79,27 @@ export default function ServersPage() {
 
   const environments = [...new Set(all.map((s) => s.environment).filter(Boolean))].sort()
   const tags = [...new Set(all.flatMap((s) => s.tags))].sort()
+  const needle = search.trim().toLowerCase()
   const shown = all
-    .filter((s) => (!environment || s.environment === environment) && (!tag || s.tags.includes(tag)))
-    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.name.localeCompare(b.name))
+    .filter(
+      (s) =>
+        (!environment || s.environment === environment) &&
+        (!tag || s.tags.includes(tag)) &&
+        (!needle || s.name.toLowerCase().includes(needle) || s.host.toLowerCase().includes(needle)),
+    )
+    .sort((a, b) => SORTS[sort].compare(a, b) || a.name.localeCompare(b.name))
   const tally = (state: Server['state']) => all.filter((s) => s.state === state).length
 
-  function setFilter(key: 'env' | 'tag', value: string) {
+  function setFilter(key: 'env' | 'tag' | 'q' | 'sort', value: string) {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
     else next.delete(key)
     setParams(next, { replace: true })
+  }
+
+  function choose(next: 'cards' | 'table') {
+    localStorage.setItem(VIEW_KEY, next)
+    setView(next)
   }
 
   return (
@@ -67,6 +112,14 @@ export default function ServersPage() {
       </div>
 
       <div className="filters">
+        <input
+          type="search"
+          className="search"
+          placeholder="Search by name or host"
+          aria-label="Search servers by name or host"
+          value={search}
+          onChange={(e) => setFilter('q', e.target.value)}
+        />
         <label>
           Environment
           <select value={environment} onChange={(e) => setFilter('env', e.target.value)}>
@@ -78,6 +131,24 @@ export default function ServersPage() {
             ))}
           </select>
         </label>
+        <label>
+          Sort
+          <select value={sort} onChange={(e) => setFilter('sort', e.target.value === 'status' ? '' : e.target.value)}>
+            {Object.entries(SORTS).map(([name, { label }]) => (
+              <option key={name} value={name}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="segmented" role="group" aria-label="Layout">
+          <button type="button" aria-pressed={view === 'cards'} onClick={() => choose('cards')}>
+            Cards
+          </button>
+          <button type="button" aria-pressed={view === 'table'} onClick={() => choose('table')}>
+            Table
+          </button>
+        </div>
         {tags.length > 0 && (
           <div className="tag-filter" role="group" aria-label="Filter by tag">
             <span className="filter-label">Tag</span>
@@ -103,7 +174,7 @@ export default function ServersPage() {
             Clear filters
           </button>
         </p>
-      ) : (
+      ) : view === 'cards' ? (
         <ul className="grid">
           {shown.map((server) => (
             <li key={server.id}>
@@ -111,19 +182,33 @@ export default function ServersPage() {
             </li>
           ))}
         </ul>
+      ) : (
+        <ServerTable servers={shown} now={now} />
       )}
     </>
   )
 }
 
-function ServerCard({ server, now }: { server: Server; now: number }) {
-  const talking = server.state === 'online' || server.state === 'stale'
-  const uptime =
-    talking && server.uptimeSec !== undefined && server.lastHeartbeatAt !== undefined ? server.uptimeSec + (now - server.lastHeartbeatAt) / 1000 : undefined
+function ErrorsLink({ server }: { server: Server }) {
+  if (server.errors24h === 0) return <>0</>
   return (
-    <Link to={`/servers/${server.id}`} className={`card server-card state-${server.state}`}>
+    <Link className="has-errors" to={`/errors?server=${server.id}&window=24h&state=all`} title="See this server’s errors from the last 24 hours">
+      {count(server.errors24h)}
+    </Link>
+  )
+}
+
+function ServerCard({ server, now }: { server: Server; now: number }) {
+  const talking = isTalking(server)
+  const uptime = uptimeOf(server, now)
+  return (
+    <article className={`card server-card state-${server.state}`}>
       <div className="server-card-head">
-        <h2>{server.name}</h2>
+        <h2>
+          <Link className="card-link" to={`/servers/${server.id}`}>
+            {server.name}
+          </Link>
+        </h2>
         <StatusPill state={server.state} reported={server.reportedStatus} />
       </div>
       <div className="tags">
@@ -134,21 +219,84 @@ function ServerCard({ server, now }: { server: Server; now: number }) {
           </span>
         ))}
       </div>
-      <HeapBar used={talking ? server.latest.heapUsed : undefined} max={talking ? server.latest.heapMax : undefined} />
+      <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
       <dl className="facts">
         <div>
           <dt>Last seen</dt>
           <dd>{ago(now - server.lastSeenAt)}</dd>
         </div>
         <div>
-          <dt>Uptime</dt>
+          <dt>{talking ? 'Uptime' : 'Uptime, last'}</dt>
           <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
         </div>
         <div>
           <dt>Errors, 24 h</dt>
-          <dd className={server.errors24h > 0 ? 'has-errors' : undefined}>{count(server.errors24h)}</dd>
+          <dd>
+            <ErrorsLink server={server} />
+          </dd>
         </div>
       </dl>
-    </Link>
+    </article>
+  )
+}
+
+function ServerTable({ servers, now }: { servers: Server[]; now: number }) {
+  return (
+    <div className="card table-card">
+      <table className="server-table">
+        <thead>
+          <tr>
+            <th scope="col">Server</th>
+            <th scope="col">Status</th>
+            <th scope="col">Environment</th>
+            <th scope="col" className="num">
+              Heap
+            </th>
+            <th scope="col" className="num">
+              CPU
+            </th>
+            <th scope="col" className="num">
+              p95
+            </th>
+            <th scope="col">Last seen</th>
+            <th scope="col" className="num">
+              Uptime
+            </th>
+            <th scope="col" className="num">
+              Errors, 24 h
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {servers.map((server) => {
+            const talking = isTalking(server)
+            const heap = heapFraction(server)
+            const uptime = uptimeOf(server, now)
+            // numbers from a server that has gone quiet are what it last said: shown, but dimmed
+            const dim = talking ? 'num' : 'num muted'
+            return (
+              <tr key={server.id}>
+                <th scope="row">
+                  <Link to={`/servers/${server.id}`}>{server.name}</Link>
+                  {server.host && <span className="muted host"> {server.host}</span>}
+                </th>
+                <td>
+                  <StatusPill state={server.state} reported={server.reportedStatus} />
+                </td>
+                <td>{server.environment || <span className="muted">—</span>}</td>
+                <td className={dim}>{heap < 0 ? '—' : percent(heap)}</td>
+                <td className={dim}>{server.latest.cpuLoad === undefined ? '—' : percent(server.latest.cpuLoad)}</td>
+                <td className={dim}>{server.latest.p95Ms === undefined ? '—' : millis(server.latest.p95Ms)}</td>
+                <td className="nowrap">{ago(now - server.lastSeenAt)}</td>
+                <td className={dim}>{uptime === undefined ? '—' : duration(uptime)}</td>
+                <td className="num">
+                  <ErrorsLink server={server} />
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }

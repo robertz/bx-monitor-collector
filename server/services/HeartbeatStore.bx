@@ -60,14 +60,15 @@ class {
 	}
 
 	/**
-	 * Heap, p95 and request count since a time, in buckets of bucketMs: a day of
-	 * 30-second heartbeats is 2880 rows, and a sparkline wants a few hundred points.
+	 * The numbers the sparklines draw since a time, in buckets of bucketMs: a day
+	 * of 30-second heartbeats is 2880 rows, and a sparkline wants a few hundred points.
 	 */
 	array function series( required string serverId, required numeric since, required numeric bucketMs ) {
 		var size = int( arguments.bucketMs )
 		return variables.db.rows(
 			"SELECT ( ReceivedAt - ReceivedAt % #size# ) AS Bucket, AVG( HeapUsed ) AS HeapUsed, MAX( HeapMax ) AS HeapMax,
-				MAX( P95Ms ) AS P95Ms, SUM( RequestCount ) AS RequestCount
+				MAX( P95Ms ) AS P95Ms, SUM( RequestCount ) AS RequestCount, AVG( CpuLoad ) AS CpuLoad, AVG( ThreadCount ) AS ThreadCount,
+				SUM( ReportedErrorCount + DroppedErrors ) AS Errors
 			FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?
 			GROUP BY ( ReceivedAt - ReceivedAt % #size# ) ORDER BY Bucket",
 			[ arguments.serverId, arguments.since ]
@@ -77,13 +78,64 @@ class {
 				heapUsed     : Values::numberOrNull( r.HeapUsed ?: "" ),
 				heapMax      : Values::numberOrNull( r.HeapMax ?: "" ),
 				p95Ms        : Values::numberOrNull( r.P95Ms ?: "" ),
-				requestCount : Values::numberOrNull( r.RequestCount ?: "" )
+				requestCount : Values::numberOrNull( r.RequestCount ?: "" ),
+				cpuLoad      : Values::numberOrNull( r.CpuLoad ?: "" ),
+				threadCount  : Values::numberOrNull( r.ThreadCount ?: "" ),
+				errors       : int( r.Errors )
 			} )
 		} )
 	}
 
+	/** When the oldest heartbeat since a time arrived, or 0 when there is none. */
+	numeric function oldestSince( required string serverId, required numeric since ) {
+		var found = variables.db.row(
+			"SELECT COALESCE( MIN( ReceivedAt ), 0 ) AS Oldest FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?",
+			[ arguments.serverId, arguments.since ]
+		)
+		return found.Oldest
+	}
+
+	/**
+	 * When each check was not ok: [ { name, points: [ { at, status } ] } ], one
+	 * point per bucket with the worst status in it. A heartbeat's status is the
+	 * worst of its checks, so only the heartbeats that weren't ok are read; in
+	 * any other bucket that has heartbeats, every check was ok.
+	 */
+	array function checkTrouble( required string serverId, required numeric since, required numeric bucketMs ) {
+		var size   = arguments.bucketMs
+		var rank   = { degraded: 1, down: 2 }
+		var byName = [:]
+		variables.db.rows(
+			"SELECT ReceivedAt, Checks FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ? AND Status <> 'ok' ORDER BY Id DESC LIMIT 2000",
+			[ arguments.serverId, arguments.since ]
+		).each( ( r ) => {
+			var bucket = r.ReceivedAt - r.ReceivedAt % size
+			for ( var check in Values::json( r.Checks, [] ) ) {
+				var state = isStruct( check ) ? lcase( Values::str( check, "status" ) ) : ""
+				if ( !rank.keyExists( state ) ) {
+					continue
+				}
+				var name = Values::str( check, "name" )
+				if ( !byName.keyExists( name ) ) {
+					byName[ name ] = [:]
+				}
+				if ( rank[ state ] > ( rank[ byName[ name ][ bucket ] ?: "" ] ?: 0 ) ) {
+					byName[ name ][ bucket ] = state
+				}
+			}
+		} )
+		return byName.keyArray().map( ( name ) => {
+			return {
+				name   : name,
+				points : byName[ name ].keyArray().map( ( bucket ) => {
+					return { at: bucket + 0, status: byName[ name ][ bucket ] }
+				} ).sort( ( a, b ) => a.at < b.at ? -1 : 1 )
+			}
+		} )
+	}
+
 	/** The busiest routes since a time, from the per-route numbers in each heartbeat. */
-	array function topRoutes( required string serverId, required numeric since, numeric limit = 10 ) {
+	array function topRoutes( required string serverId, required numeric since, numeric limit = 25 ) {
 		var totals = [:]
 		variables.db.rows(
 			"SELECT Routes FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ? ORDER BY Id DESC LIMIT 500",

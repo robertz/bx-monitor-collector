@@ -10,6 +10,10 @@ class {
 	property name="db";
 	property name="maxSamples" type="numeric";
 
+	static {
+		COUNT_BUCKET_MS = 300000
+	}
+
 	function init( required db, required numeric maxSamples ) {
 		variables.db         = arguments.db
 		variables.maxSamples = max( 1, int( arguments.maxSamples ) )
@@ -31,6 +35,11 @@ class {
 		)
 		if ( !cutoff.isEmpty() ) {
 			variables.db.execute( "DELETE FROM Errors WHERE ErrorGroupId = ? AND Id <= ?", [ groupId, cutoff.Id ] )
+		}
+		var bucket = e.occurredAt - e.occurredAt % static.COUNT_BUCKET_MS
+		var bumped = variables.db.execute( "UPDATE ErrorCounts SET Count = Count + 1 WHERE ErrorGroupId = ? AND Bucket = ?", [ groupId, bucket ] )
+		if ( bumped.recordCount == 0 ) {
+			variables.db.execute( "INSERT INTO ErrorCounts ( ErrorGroupId, Bucket, Count ) VALUES ( ?, ?, 1 )", [ groupId, bucket ] )
 		}
 	}
 
@@ -55,7 +64,7 @@ class {
 		}
 		if ( e.occurredAt >= existing.LastSeenAt ) {
 			variables.db.execute(
-				"UPDATE ErrorGroups SET Count = Count + 1, Type = ?, Message = ?, LastSeenAt = ? WHERE Id = ?",
+				"UPDATE ErrorGroups SET Count = Count + 1, Type = ?, Message = ?, LastSeenAt = ?, ResolvedAt = NULL WHERE Id = ?",
 				[ e.type, e.message, e.occurredAt, existing.Id ]
 			)
 		} else {
@@ -74,18 +83,119 @@ class {
 		)
 	}
 
-	/** Groups, most recently seen first; one server's, or (serverId "") everyone's. */
-	array function groups( string serverId = "", numeric limit = 100 ) {
-		var count  = max( 1, min( 500, int( arguments.limit ) ) )
-		var where  = len( arguments.serverId ) ? "WHERE g.ServerId = ?" : ""
-		var params = len( arguments.serverId ) ? [ arguments.serverId ] : []
-		return variables.db.rows(
+	/**
+	 * Groups, most recently seen first. Filters, all optional: serverId,
+	 * environment, type, search (in the message or type), since (last seen at or
+	 * after), state ("open", "resolved", "muted"; anything else is all of them),
+	 * limit, and trend { from, barMs, bars } to get each group's count per bar
+	 * (`trend`) and their sum (`rangeCount`).
+	 */
+	array function groups( struct filters = {} ) {
+		var f       = arguments.filters
+		var limit   = max( 1, min( 500, int( f.limit ?: 100 ) ) )
+		var clauses = []
+		var params  = []
+		if ( len( f.serverId ?: "" ) ) {
+			clauses.append( "g.ServerId = ?" )
+			params.append( f.serverId )
+		}
+		if ( len( f.environment ?: "" ) ) {
+			clauses.append( "s.Environment = ?" )
+			params.append( f.environment )
+		}
+		if ( len( f.type ?: "" ) ) {
+			clauses.append( "g.Type = ?" )
+			params.append( f.type )
+		}
+		if ( len( f.search ?: "" ) ) {
+			var pattern = "%" & lcase( f.search ).replace( "!", "!!", "all" ).replace( "%", "!%", "all" ).replace( "_", "!_", "all" ) & "%"
+			clauses.append( "( LOWER( g.Message ) LIKE ? ESCAPE '!' OR LOWER( g.Type ) LIKE ? ESCAPE '!' )" )
+			params.append( pattern )
+			params.append( pattern )
+		}
+		if ( ( f.since ?: 0 ) > 0 ) {
+			clauses.append( "g.LastSeenAt >= ?" )
+			params.append( f.since )
+		}
+		var state = f.state ?: ""
+		if ( state == "open" ) {
+			clauses.append( "g.ResolvedAt IS NULL AND g.MutedAt IS NULL" )
+		} else if ( state == "resolved" ) {
+			clauses.append( "g.ResolvedAt IS NOT NULL AND g.MutedAt IS NULL" )
+		} else if ( state == "muted" ) {
+			clauses.append( "g.MutedAt IS NOT NULL" )
+		}
+		var where = clauses.len() ? "WHERE " & clauses.toList( " AND " ) : ""
+		var found = variables.db.rows(
 			"SELECT g.*, s.Name AS ServerName, s.Environment AS ServerEnvironment
 			FROM ErrorGroups g JOIN Servers s ON s.Id = g.ServerId
 			#where#
-			ORDER BY g.LastSeenAt DESC, g.Id LIMIT #count#",
+			ORDER BY g.LastSeenAt DESC, g.Id LIMIT #limit#",
 			params
 		).map( ( g ) => groupView( g ) )
+		if ( f.keyExists( "trend" ) ) {
+			var bars  = trends( f.trend.from, f.trend.barMs, f.trend.bars )
+			var empty = zeros( f.trend.bars )
+			for ( var g in found ) {
+				g.trend      = bars[ g.id ] ?: empty
+				g.rangeCount = g.trend.sum()
+			}
+		}
+		return found
+	}
+
+	/** { groupId: [ count per bar ] } for `bars` bars of barMs starting at `from`. */
+	struct function trends( required numeric from, required numeric barMs, required numeric bars ) {
+		var size   = int( arguments.barMs )
+		var total  = int( arguments.bars )
+		var result = {}
+		variables.db.rows(
+			"SELECT ErrorGroupId, ( Bucket - ? ) - ( Bucket - ? ) % #size# AS BarStart, SUM( Count ) AS Total
+			FROM ErrorCounts WHERE Bucket >= ? AND Bucket < ?
+			GROUP BY ErrorGroupId, ( Bucket - ? ) - ( Bucket - ? ) % #size#",
+			[ arguments.from, arguments.from, arguments.from, arguments.from + size * total, arguments.from, arguments.from ]
+		).each( ( r ) => {
+			if ( !result.keyExists( r.ErrorGroupId ) ) {
+				result[ r.ErrorGroupId ] = zeros( total )
+			}
+			var bar = int( r.BarStart / size ) + 1
+			if ( bar >= 1 && bar <= total ) {
+				result[ r.ErrorGroupId ][ bar ] = int( r.Total )
+			}
+		} )
+		return result
+	}
+
+	private array function zeros( required numeric length ) {
+		var result = []
+		for ( var i = 1; i <= arguments.length; i++ ) {
+			result.append( 0 )
+		}
+		return result
+	}
+
+	array function types() {
+		return variables.db.rows( "SELECT DISTINCT Type FROM ErrorGroups ORDER BY Type" ).map( ( r ) => r.Type )
+	}
+
+	/**
+	 * "resolve", "reopen", "mute" or "unmute" some groups. A resolved group
+	 * reopens when its error occurs again; a muted one stays out of the open
+	 * list until it is unmuted. Returns how many rows changed.
+	 */
+	numeric function setState( required array ids, required string action, required numeric now ) {
+		if ( !arguments.ids.len() ) {
+			return 0
+		}
+		var changes = {
+			resolve : { sql: "ResolvedAt = ?", params: [ arguments.now ] },
+			reopen  : { sql: "ResolvedAt = NULL", params: [] },
+			mute    : { sql: "MutedAt = ?", params: [ arguments.now ] },
+			unmute  : { sql: "MutedAt = NULL", params: [] }
+		}
+		var change = changes[ arguments.action ]
+		var marks  = arguments.ids.map( () => "?" ).toList( ", " )
+		return variables.db.execute( "UPDATE ErrorGroups SET #change.sql# WHERE Id IN ( #marks# )", change.params.append( arguments.ids, true ) ).recordCount
 	}
 
 	/** A group with its samples, newest first; empty when there's no such group. */
@@ -119,12 +229,15 @@ class {
 	/** Samples from before a time, then groups not seen since it (whose remaining samples go with them). */
 	numeric function prune( required numeric before ) {
 		var samples = variables.db.execute( "DELETE FROM Errors WHERE OccurredAt < ?", [ arguments.before ] ).recordCount
+		variables.db.execute( "DELETE FROM ErrorCounts WHERE Bucket < ?", [ arguments.before ] )
 		var groups  = variables.db.execute( "DELETE FROM ErrorGroups WHERE LastSeenAt < ?", [ arguments.before ] ).recordCount
 		return samples + groups
 	}
 
 	private struct function groupView( required struct g ) {
-		return {
+		return Values::compact( {
+			resolvedAt        : Values::numberOrNull( arguments.g.ResolvedAt ?: "" ),
+			mutedAt           : Values::numberOrNull( arguments.g.MutedAt ?: "" ),
 			id                : arguments.g.Id,
 			serverId          : arguments.g.ServerId,
 			serverName        : arguments.g.ServerName,
@@ -135,7 +248,7 @@ class {
 			count             : arguments.g.Count,
 			firstSeenAt       : arguments.g.FirstSeenAt,
 			lastSeenAt        : arguments.g.LastSeenAt
-		}
+		} )
 	}
 
 }

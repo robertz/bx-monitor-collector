@@ -9,10 +9,22 @@ import services.Values;
 class {
 
 	static {
-		DAY_MS    = 86400000
-		// 24 hours in 5-minute points: 288 per sparkline
-		BUCKET_MS = 300000
-		HOUR_MS   = 3600000
+		DAY_MS  = 86400000
+		HOUR_MS = 3600000
+		// what the server page's sparklines can span, and the size of one point in each
+		RANGES  = [
+			"1h"  : { ms: 3600000, bucketMs: 60000 },
+			"6h"  : { ms: 21600000, bucketMs: 120000 },
+			"24h" : { ms: 86400000, bucketMs: 300000 }
+		]
+		// what the errors page can look back over, and the size of one trend bar in each
+		WINDOWS = {
+			"1h"  : { ms: 3600000, barMs: 300000 },
+			"24h" : { ms: 86400000, barMs: 3600000 },
+			"7d"  : { ms: 604800000, barMs: 21600000 },
+			"30d" : { ms: 2592000000, barMs: 86400000 }
+		}
+		ERROR_ACTIONS = [ "resolve", "reopen", "mute", "unmute" ]
 	}
 
 	/** Open routes: who is logged in, logging in and out. */
@@ -89,19 +101,72 @@ class {
 			if ( row.isEmpty() ) {
 				ApiError::notFound( "No such server" )
 			}
+			var range = static.rangeFor( req.query.range ?: "", heartbeats.oldestSince( row.Id, now - static.DAY_MS ), now )
+			var span  = static.RANGES[ range ]
 			res.json( {
-				now         : now,
-				server      : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ) ),
-				checks      : Values::json( row.Checks ?: "", [] ),
-				series      : heartbeats.series( row.Id, now - static.DAY_MS, static.BUCKET_MS ),
-				bucketMs    : static.BUCKET_MS,
-				topRoutes   : heartbeats.topRoutes( row.Id, now - static.HOUR_MS ),
-				errorGroups : errors.groups( row.Id, 20 )
+				now          : now,
+				server       : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ) ),
+				checks       : Values::json( row.Checks ?: "", [] ),
+				range        : range,
+				rangeMs      : span.ms,
+				series       : heartbeats.series( row.Id, now - span.ms, span.bucketMs ),
+				bucketMs     : span.bucketMs,
+				checkTrouble : heartbeats.checkTrouble( row.Id, now - span.ms, span.bucketMs ),
+				topRoutes    : heartbeats.topRoutes( row.Id, now - static.HOUR_MS ),
+				errorGroups  : errors.groups( { serverId: row.Id, state: "open", limit: 20 } )
 			} )
 		} )
 
+		arguments.router.delete( "/servers/:id", ( req, res ) => {
+			if ( !servers.remove( req.params.id ) ) {
+				ApiError::notFound( "No such server" )
+			}
+			res.status( 204 ).end()
+		} )
+
 		arguments.router.get( "/errors", ( req, res ) => {
-			res.json( { now: clock.now(), groups: errors.groups( "", 200 ) } )
+			var now    = clock.now()
+			var asked  = req.query.window ?: ""
+			var window = static.WINDOWS.keyExists( asked ) ? asked : "all"
+			var span   = static.WINDOWS[ window == "all" ? "30d" : window ]
+			// the bars end at the 5 minutes now is in
+			var end     = now - now % 300000 + 300000
+			var from    = end - span.ms
+			var state   = req.query.state ?: "open"
+			res.json( {
+				now      : now,
+				window   : window,
+				trend    : { from: from, barMs: span.barMs },
+				groups   : errors.groups( {
+					serverId    : Values::str( req.query, "server", 64 ),
+					environment : Values::str( req.query, "environment", 100 ),
+					type        : Values::str( req.query, "type" ),
+					search      : Values::str( req.query, "q", 200 ),
+					since       : window == "all" ? 0 : now - span.ms,
+					state       : state,
+					limit       : 500,
+					trend       : { from: from, barMs: span.barMs, bars: span.ms / span.barMs }
+				} ),
+				servers      : servers.list().map( ( row ) => {
+					return { id: row.Id, name: row.Name }
+				} ),
+				environments : servers.environments(),
+				types        : errors.types()
+			} )
+		} )
+
+		arguments.router.post( "/errors/state", ( req, res ) => {
+			var body   = isStruct( req.body ) ? req.body : {}
+			var action = Values::str( body, "action", 20 )
+			if ( !static.ERROR_ACTIONS.contains( action ) ) {
+				ApiError::badRequest( "action must be one of: " & static.ERROR_ACTIONS.toList( ", " ) )
+			}
+			var ids = Values::list( body, "ids" ).filter( ( id ) => isSimpleValue( id ) && len( id ) && len( id ) <= 64 )
+			if ( !ids.len() || ids.len() > 500 ) {
+				ApiError::badRequest( "ids must be between 1 and 500 error group ids" )
+			}
+			errors.setState( ids, action, clock.now() )
+			res.status( 204 ).end()
 		} )
 
 		arguments.router.get( "/errors/:id", ( req, res ) => {
@@ -111,6 +176,21 @@ class {
 			}
 			res.json( group )
 		} )
+	}
+
+	/** The range asked for, or without one the shortest that holds every heartbeat of the last day. */
+	static string function rangeFor( required string asked, required numeric oldest, required numeric now ) {
+		if ( static.RANGES.keyExists( arguments.asked ) ) {
+			return arguments.asked
+		}
+		if ( arguments.oldest > 0 ) {
+			for ( var name in static.RANGES ) {
+				if ( arguments.now - arguments.oldest <= static.RANGES[ name ].ms ) {
+					return name
+				}
+			}
+		}
+		return arguments.oldest > 0 ? "24h" : "1h"
 	}
 
 }

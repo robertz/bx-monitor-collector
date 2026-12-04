@@ -38,3 +38,23 @@ export function millis(value: number): string {
 export function dateTime(epochMs: number): string {
   return new Date(epochMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 }
+
+export function percent(fraction: number): string {
+  return `${Math.round(fraction * 100)}%`
+}
+
+/** A time within the last day or so: "8:14 PM"; with the date when it's older. */
+export function clockTime(epochMs: number, withDate = false): string {
+  return new Date(epochMs).toLocaleString(undefined, withDate ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } : { timeStyle: 'short' })
+}
+
+/** 3600000 → "1 h", 300000 → "5 min", 86400000 → "24 h", 604800000 → "7 d". */
+export function span(ms: number): string {
+  if (ms >= 172_800_000) return `${Math.round(ms / 86_400_000)} d`
+  if (ms >= 3_600_000) return `${Math.round(ms / 3_600_000)} h`
+  return `${Math.round(ms / 60_000)} min`
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${count(n)} ${n === 1 ? one : many}`
+}

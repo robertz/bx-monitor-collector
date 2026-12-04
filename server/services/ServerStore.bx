@@ -99,6 +99,15 @@ class {
 		variables.db.execute( "UPDATE Servers SET StoppedAt = ?, StopReason = ? WHERE Id = ?", [ arguments.now, arguments.reason, arguments.id ] )
 	}
 
+	/** The server with its heartbeats and errors. An agent that is still running registers again on its next heartbeat. */
+	boolean function remove( required string id ) {
+		return variables.db.execute( "DELETE FROM Servers WHERE Id = ?", [ arguments.id ] ).recordCount > 0
+	}
+
+	array function environments() {
+		return variables.db.rows( "SELECT DISTINCT Environment FROM Servers WHERE Environment <> '' ORDER BY Environment" ).map( ( r ) => r.Environment )
+	}
+
 	/** A row as the dashboard gets it. */
 	static struct function view( required struct row, required numeric now, numeric errors24h = 0 ) {
 		var r     = arguments.row

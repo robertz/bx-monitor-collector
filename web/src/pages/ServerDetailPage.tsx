@@ -1,18 +1,32 @@
-import { Link, useParams } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
-import { useServer } from '../api/hooks'
+import { useRemoveServer, useServer } from '../api/hooks'
+import type { RangeName, RouteStats, Server } from '../api/types'
 import HeapBar from '../components/HeapBar'
 import Sparkline from '../components/Sparkline'
 import StatusPill from '../components/StatusPill'
+import StatusStrip from '../components/StatusStrip'
 import { useCollectorNow } from '../lib/clock'
-import { ago, bytes, count, dateTime, duration, millis } from '../lib/format'
+import { ago, bytes, count, dateTime, duration, millis, percent, span as spanOf } from '../lib/format'
 
-const DAY_MS = 86_400_000
+const RANGES: RangeName[] = ['1h', '6h', '24h']
+
+const ROUTE_SORTS = {
+  count: (r: RouteStats) => r.count,
+  errorCount: (r: RouteStats) => r.errorCount,
+  errorRate: (r: RouteStats) => (r.count > 0 ? r.errorCount / r.count : 0),
+  p95Ms: (r: RouteStats) => r.p95Ms,
+} as const
+type RouteSort = keyof typeof ROUTE_SORTS
 
 export default function ServerDetailPage() {
   const { id = '' } = useParams()
-  const detail = useServer(id)
+  const [params, setParams] = useSearchParams()
+  const asked = RANGES.find((r) => r === params.get('range'))
+  const detail = useServer(id, asked)
   const now = useCollectorNow(detail.data?.now, detail.dataUpdatedAt)
+  const [routeSort, setRouteSort] = useState<RouteSort>('count')
 
   if (detail.isPending) {
     return <p className="page-note">Loading server…</p>
@@ -26,12 +40,41 @@ export default function ServerDetailPage() {
     )
   }
 
-  const { server, checks, series, bucketMs, topRoutes, errorGroups } = detail.data
+  const { server, checks, series, bucketMs, topRoutes, errorGroups, range, rangeMs, checkTrouble } = detail.data
   const talking = server.state === 'online' || server.state === 'stale'
   const uptime =
-    talking && server.uptimeSec !== undefined && server.lastHeartbeatAt !== undefined ? server.uptimeSec + (now - server.lastHeartbeatAt) / 1000 : undefined
-  const span = { from: detail.data.now - DAY_MS, to: detail.data.now, gapMs: bucketMs * 2.5 }
+    server.uptimeSec === undefined || server.lastHeartbeatAt === undefined
+      ? undefined
+      : talking
+        ? server.uptimeSec + (now - server.lastHeartbeatAt) / 1000
+        : server.uptimeSec
+  const rangeLabel = spanOf(rangeMs)
+  const bucketLabel = spanOf(bucketMs)
+  const span = {
+    from: detail.data.now - rangeMs,
+    to: detail.data.now,
+    // a server that reports less often than a point is wide has no gap between its points
+    gapMs: Math.max(bucketMs, server.heartbeatIntervalSec * 1000) * 2.5,
+    spanLabel: rangeLabel,
+  }
   const heapMax = Math.max(0, ...series.map((p) => p.heapMax ?? 0))
+  const reported = new Set(series.map((p) => p.at))
+  const routes = [...topRoutes].sort((a, b) => ROUTE_SORTS[routeSort](b) - ROUTE_SORTS[routeSort](a) || b.count - a.count)
+
+  function setRange(next: RangeName) {
+    const query = new URLSearchParams(params)
+    query.set('range', next)
+    setParams(query, { replace: true })
+  }
+
+  const sortHead = (key: RouteSort, label: string) => (
+    <th scope="col" className="num" aria-sort={routeSort === key ? 'descending' : undefined}>
+      <button type="button" className="sort" onClick={() => setRouteSort(key)}>
+        {label}
+        <span aria-hidden="true">{routeSort === key ? ' ▾' : ''}</span>
+      </button>
+    </th>
+  )
 
   return (
     <>
@@ -61,29 +104,36 @@ export default function ServerDetailPage() {
       )}
 
       <section className="card">
-        <h2>Last 24 hours</h2>
+        <div className="card-head">
+          <h2>Last {rangeLabel}</h2>
+          <div className="segmented" role="group" aria-label="Time range">
+            {RANGES.map((name) => (
+              <button key={name} type="button" aria-pressed={range === name} onClick={() => setRange(name)}>
+                {name.replace('h', ' h')}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="sparks">
           <Sparkline label="Heap used" points={series.map((p) => ({ at: p.at, value: p.heapUsed }))} {...span} format={bytes} ceiling={heapMax || undefined} />
           <Sparkline label="p95 response" points={series.map((p) => ({ at: p.at, value: p.p95Ms }))} {...span} format={millis} />
-          <Sparkline
-            label={`Requests per ${Math.round(bucketMs / 60000)} min`}
-            points={series.map((p) => ({ at: p.at, value: p.requestCount }))}
-            {...span}
-            format={count}
-          />
+          <Sparkline label={`Requests per ${bucketLabel}`} points={series.map((p) => ({ at: p.at, value: p.requestCount }))} {...span} format={count} />
+          <Sparkline label={`Errors per ${bucketLabel}`} points={series.map((p) => ({ at: p.at, value: p.errors }))} {...span} format={count} />
+          <Sparkline label="CPU" points={series.map((p) => ({ at: p.at, value: p.cpuLoad }))} {...span} format={percent} ceiling={1} />
+          <Sparkline label="Threads" points={series.map((p) => ({ at: p.at, value: p.threadCount }))} {...span} format={(n) => count(Math.round(n))} />
         </div>
       </section>
 
       <div className="columns">
         <section className="card">
           <h2>Runtime</h2>
-          <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} />
+          <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
           <dl className="kv">
             <dt>Last seen</dt>
             <dd>
               {ago(now - server.lastSeenAt)} <span className="muted">({dateTime(server.lastSeenAt)})</span>
             </dd>
-            <dt>Uptime</dt>
+            <dt>{talking ? 'Uptime' : 'Uptime, last'}</dt>
             <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
             <dt>Host</dt>
             <dd>{server.host || '—'}</dd>
@@ -100,7 +150,7 @@ export default function ServerDetailPage() {
             <dt>Threads</dt>
             <dd>{server.latest.threadCount ?? '—'}</dd>
             <dt>CPU</dt>
-            <dd>{server.latest.cpuLoad === undefined ? '—' : `${Math.round(server.latest.cpuLoad * 100)}%`}</dd>
+            <dd>{server.latest.cpuLoad === undefined ? '—' : percent(server.latest.cpuLoad)}</dd>
             <dt>Heartbeat every</dt>
             <dd>{server.heartbeatIntervalSec} s</dd>
             <dt>Agent</dt>
@@ -126,9 +176,9 @@ export default function ServerDetailPage() {
                   <th scope="col">Detail</th>
                 </tr>
               </thead>
-              <tbody>
-                {checks.map((check) => (
-                  <tr key={check.name}>
+              {checks.map((check) => (
+                <tbody key={check.name} className="check-rows">
+                  <tr>
                     <td className="mono">{check.name}</td>
                     <td>
                       <span className={`pill pill-${check.status === 'ok' ? 'online' : check.status}`}>
@@ -139,9 +189,27 @@ export default function ServerDetailPage() {
                     <td className="num">{check.latencyMs === undefined ? '—' : millis(check.latencyMs)}</td>
                     <td>{check.detail || <span className="muted">—</span>}</td>
                   </tr>
-                ))}
-              </tbody>
+                  <tr>
+                    <td colSpan={4}>
+                      <StatusStrip
+                        label={`${check.name} over the last ${rangeLabel}`}
+                        from={span.from}
+                        to={span.to}
+                        bucketMs={bucketMs}
+                        reported={reported}
+                        trouble={new Map((checkTrouble.find((t) => t.name === check.name)?.points ?? []).map((p) => [p.at, p.status]))}
+                      />
+                    </td>
+                  </tr>
+                </tbody>
+              ))}
             </table>
+          )}
+          {checks.length > 0 && (
+            <p className="strip-axis muted" aria-hidden="true">
+              <span>{rangeLabel} ago</span>
+              <span>now</span>
+            </p>
           )}
 
           <h2 className="spaced">Modules</h2>
@@ -168,23 +236,19 @@ export default function ServerDetailPage() {
             <thead>
               <tr>
                 <th scope="col">Route</th>
-                <th scope="col" className="num">
-                  Requests
-                </th>
-                <th scope="col" className="num">
-                  Errors
-                </th>
-                <th scope="col" className="num">
-                  Worst p95
-                </th>
+                {sortHead('count', 'Requests')}
+                {sortHead('errorCount', 'Errors')}
+                {sortHead('errorRate', 'Error rate')}
+                {sortHead('p95Ms', 'Worst p95')}
               </tr>
             </thead>
             <tbody>
-              {topRoutes.map((route) => (
+              {routes.map((route) => (
                 <tr key={route.route}>
                   <td className="mono">{route.route}</td>
                   <td className="num">{count(route.count)}</td>
                   <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
+                  <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
                   <td className="num">{millis(route.p95Ms)}</td>
                 </tr>
               ))}
@@ -194,9 +258,12 @@ export default function ServerDetailPage() {
       </section>
 
       <section className="card">
-        <h2>Recent errors</h2>
+        <div className="card-head">
+          <h2>Open errors</h2>
+          <Link to={`/errors?server=${server.id}&state=all`}>All of this server’s errors</Link>
+        </div>
         {errorGroups.length === 0 ? (
-          <p className="muted">No errors within retention.</p>
+          <p className="muted">No open errors within retention.</p>
         ) : (
           <table>
             <thead>
@@ -212,7 +279,7 @@ export default function ServerDetailPage() {
               {errorGroups.map((group) => (
                 <tr key={group.id}>
                   <td>
-                    <Link to={`/errors?open=${group.id}`}>
+                    <Link to={`/errors?server=${server.id}&open=${group.id}`}>
                       <span className="error-type">{group.type || 'error'}</span> {group.message}
                     </Link>
                   </td>
@@ -224,6 +291,56 @@ export default function ServerDetailPage() {
           </table>
         )}
       </section>
+
+      <RemoveServer server={server} />
     </>
+  )
+}
+
+/** 0.0152 → "1.5%"; whole numbers once it's 10% or more. */
+function rate(fraction: number): string {
+  const value = fraction * 100
+  return `${value >= 10 || value === 0 ? Math.round(value) : value.toFixed(1)}%`
+}
+
+function RemoveServer({ server }: { server: Server }) {
+  const [asking, setAsking] = useState(false)
+  const remove = useRemoveServer()
+  const navigate = useNavigate()
+  const running = server.state === 'online' || server.state === 'stale'
+  return (
+    <section className="card danger">
+      <h2>Remove this server</h2>
+      <p>
+        Deletes {server.name} from the collector with its heartbeats and errors.{' '}
+        {running
+          ? 'It is still reporting, so it will register again within a heartbeat or two, with none of its history.'
+          : 'If it ever reports again, it registers as new.'}
+      </p>
+      {remove.isError && (
+        <p className="form-error" role="alert">
+          Couldn’t remove it: {remove.error.message}
+        </p>
+      )}
+      {asking ? (
+        <p className="confirm">
+          <button
+            type="button"
+            className="button destructive"
+            disabled={remove.isPending}
+            onClick={() => remove.mutate(server.id, { onSuccess: () => navigate('/', { replace: true }) })}
+          >
+            {remove.isPending ? 'Removing…' : `Remove ${server.name}`}
+          </button>
+          <button type="button" className="button" disabled={remove.isPending} onClick={() => setAsking(false)}>
+            Keep it
+          </button>
+        </p>
+      ) : (
+        <button type="button" className="button" onClick={() => setAsking(true)}>
+          Remove server…
+        </button>
+      )}
+    </section>
   )
 }

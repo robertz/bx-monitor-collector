@@ -168,6 +168,12 @@ Or in the production image: `docker build --target test -t bx-monitor-collector-
 
 Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server/migrations/mysql/`, applied at start. A change needs the same number in both folders.
 
+## Using the dashboard
+
+- **Servers** lists every server as cards or as a table, trouble first. Search by name or host, filter by environment or tag, and sort by status, errors, heap or last seen. A server that has gone quiet keeps the numbers it last reported, dimmed. The browser tab's title and icon carry the worst state, so a pinned tab is enough to notice a lost server.
+- **A server's page** draws heap, p95, requests, errors, CPU and threads over the last 1, 6 or 24 hours (it opens on the shortest range that holds the data), shows when each check was not ok, and ranks its routes by requests, errors, error rate or p95. "Remove server" deletes it with its history; a server that is still running registers again on its next heartbeat.
+- **Errors** groups the same error across servers. Filter by server, environment, type, text and time. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
+
 ## Not in v1
 
-Alerting and notifications, more than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, multi-tenancy, and removing a server from the dashboard.
+Alerting and notifications, more than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, and multi-tenancy.

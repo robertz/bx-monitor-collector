@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { clockTime } from '../lib/format'
+
 interface Point {
   at: number
   value: number | undefined
@@ -11,6 +14,8 @@ interface Props {
   to: number
   /** A gap longer than this between points breaks the line. */
   gapMs: number
+  /** "1 h", "24 h": how far back `from` is, for the axis. */
+  spanLabel: string
   format: (value: number) => string
   /** The top of the scale when the data has a natural one (heap max); otherwise the largest value. */
   ceiling?: number
@@ -20,7 +25,8 @@ const W = 300
 const H = 56
 const PAD = 3
 
-export default function Sparkline({ label, points, from, to, gapMs, format, ceiling }: Props) {
+export default function Sparkline({ label, points, from, to, gapMs, spanLabel, format, ceiling }: Props) {
+  const [hoverAt, setHoverAt] = useState<number | undefined>(undefined)
   const drawn = points.filter((p): p is { at: number; value: number } => p.value !== undefined && p.at >= from)
   if (!drawn.length) {
     return (
@@ -32,6 +38,10 @@ export default function Sparkline({ label, points, from, to, gapMs, format, ceil
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
           <line className="spark-base" x1="0" x2={W} y1={H - 1} y2={H - 1} />
         </svg>
+        <div className="spark-axis" aria-hidden="true">
+          <span>{spanLabel} ago</span>
+          <span>now</span>
+        </div>
       </figure>
     )
   }
@@ -53,24 +63,45 @@ export default function Sparkline({ label, points, from, to, gapMs, format, ceil
   const last = drawn[drawn.length - 1]
   const peak = Math.max(...drawn.map((p) => p.value))
 
+  // the point nearest the pointer, unless the pointer is over a gap
+  let hovered: { at: number; value: number } | undefined
+  if (hoverAt !== undefined) {
+    const nearest = drawn.reduce((best, p) => (Math.abs(p.at - hoverAt) < Math.abs(best.at - hoverAt) ? p : best))
+    if (Math.abs(nearest.at - hoverAt) <= gapMs) hovered = nearest
+  }
+
+  function track(event: React.PointerEvent<SVGSVGElement>) {
+    const box = event.currentTarget.getBoundingClientRect()
+    if (box.width > 0) setHoverAt(from + ((event.clientX - box.left) / box.width) * (to - from))
+  }
+
   return (
     <figure className="spark">
       <figcaption>
         <span>{label}</span>
-        <span>
-          {format(last.value)} <span className="muted">· peak {format(peak)}</span>
-        </span>
+        {hovered ? (
+          <span>
+            {format(hovered.value)} <span className="muted">· {clockTime(hovered.at, to - from > 86_400_000)}</span>
+          </span>
+        ) : (
+          <span>
+            {format(last.value)} <span className="muted">· peak {format(peak)}</span>
+          </span>
+        )}
       </figcaption>
       <svg
         viewBox={`0 0 ${W} ${H}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={`${label} over the last 24 hours: latest ${format(last.value)}, peak ${format(peak)}`}
+        aria-label={`${label} over the last ${spanLabel}: latest ${format(last.value)}, peak ${format(peak)}`}
+        onPointerMove={track}
+        onPointerDown={track}
+        onPointerLeave={() => setHoverAt(undefined)}
       >
         <line className="spark-base" x1="0" x2={W} y1={H - 1} y2={H - 1} />
         {runs.map((run) =>
           run.length === 1 ? (
-            <circle key={run[0].at} className="spark-dot" cx={x(run[0].at)} cy={y(run[0].value)} r="1.6" />
+            <line key={run[0].at} className="spark-dot" x1={x(run[0].at)} x2={x(run[0].at)} y1={y(run[0].value)} y2={H - 1} />
           ) : (
             <g key={run[0].at}>
               <path
@@ -81,9 +112,10 @@ export default function Sparkline({ label, points, from, to, gapMs, format, ceil
             </g>
           ),
         )}
+        {hovered && <line className="spark-cursor" x1={x(hovered.at)} x2={x(hovered.at)} y1="0" y2={H} />}
       </svg>
       <div className="spark-axis" aria-hidden="true">
-        <span>24 h ago</span>
+        <span>{spanLabel} ago</span>
         <span>now</span>
       </div>
     </figure>

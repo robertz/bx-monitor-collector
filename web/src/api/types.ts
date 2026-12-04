@@ -62,6 +62,17 @@ export interface SeriesPoint {
   heapMax?: number
   p95Ms?: number
   requestCount?: number
+  cpuLoad?: number
+  threadCount?: number
+  errors: number
+}
+
+export type RangeName = '1h' | '6h' | '24h'
+
+/** When a check was not ok: one point per bucket, with the worst status in it. */
+export interface CheckTrouble {
+  name: string
+  points: { at: number; status: 'degraded' | 'down' }[]
 }
 
 export interface RouteStats {
@@ -82,6 +93,11 @@ export interface ErrorGroup {
   count: number
   firstSeenAt: number
   lastSeenAt: number
+  resolvedAt?: number
+  mutedAt?: number
+  /** Occurrences per bar across the window the list was asked for, and their sum. */
+  trend?: number[]
+  rangeCount?: number
 }
 
 export interface ErrorSample {
@@ -101,13 +117,35 @@ export interface ServerDetail {
   now: number
   server: Server
   checks: Check[]
+  /** The range drawn: the one asked for, or the shortest that holds the last day's data. */
+  range: RangeName
+  rangeMs: number
   series: SeriesPoint[]
   bucketMs: number
+  checkTrouble: CheckTrouble[]
   topRoutes: RouteStats[]
   errorGroups: ErrorGroup[]
 }
 
+export type ErrorWindow = '1h' | '24h' | '7d' | '30d' | 'all'
+export type ErrorState = 'open' | 'resolved' | 'muted' | 'all'
+export type ErrorAction = 'resolve' | 'reopen' | 'mute' | 'unmute'
+
+export interface ErrorFilters {
+  server: string
+  environment: string
+  type: string
+  q: string
+  window: ErrorWindow
+  state: ErrorState
+}
+
 export interface ErrorList {
   now: number
+  window: ErrorWindow
+  trend: { from: number; barMs: number }
   groups: ErrorGroup[]
+  servers: { id: string; name: string }[]
+  environments: string[]
+  types: string[]
 }

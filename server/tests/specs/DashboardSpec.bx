@@ -105,7 +105,9 @@ class extends="testbox.system.BaseSpec" {
 				expect( detail.server.runtime.boxlangVersion ).toBe( "1.19.0" )
 				expect( detail.server.modules[ 1 ].name ).toBe( "bx-mysql" )
 				expect( detail.checks[ 1 ].name ).toBe( "datasource:main" )
-				// two heartbeats in the first 5-minute bucket, one in a later one
+				// ten minutes of data: the 1-hour range, in 1-minute points; two heartbeats in the first, one in a later one
+				expect( detail.range ).toBe( "1h" )
+				expect( detail.bucketMs ).toBe( 60000 )
 				expect( detail.series.len() ).toBe( 2 )
 				expect( detail.series[ 1 ].requestCount ).toBe( 240 )
 				expect( detail.series[ 1 ].p95Ms ).toBe( 61.5 )
@@ -136,6 +138,155 @@ class extends="testbox.system.BaseSpec" {
 				expect( group.samples.len() ).toBe( 1 )
 				expect( group.samples[ 1 ].stackTrace ).toBe( "services.Db.query (Db.bx:21)" )
 				expect( variables.app.inject( { url: "/api/ui/errors/nope", cookies: session.cookies } ).statusCode ).toBe( 404 )
+			} )
+
+			it( "draws the range asked for, and names when a check was not ok", () => {
+				var session  = TestSupport::login( variables.app )
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				var degraded = TestSupport::heartbeat()
+				degraded.status = "degraded"
+				degraded.checks = [ { name: "datasource:main", status: "degraded", latencyMs: 900, detail: "slow" }, { name: "disk", status: "ok" } ]
+				TestSupport::ingest( variables.app, "/heartbeat", degraded )
+				variables.svc.clock.advance( 2 * 3600000 )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+
+				var fetch = ( string query = "" ) => variables.app.inject( { url: "/api/ui/servers/" & serverId & query, cookies: session.cookies } ).json()
+				// two hours of data: the shortest range that holds it
+				var auto = fetch()
+				expect( auto.range ).toBe( "6h" )
+				expect( auto.series.len() ).toBe( 2 )
+				expect( auto.series[ 2 ].errors ).toBe( 1 )
+				expect( auto.series[ 2 ].cpuLoad ).toBe( 0.12 )
+				expect( auto.series[ 2 ].threadCount ).toBe( 41 )
+				expect( auto.checkTrouble.len() ).toBe( 1 )
+				expect( auto.checkTrouble[ 1 ].name ).toBe( "datasource:main" )
+				expect( auto.checkTrouble[ 1 ].points[ 1 ].status ).toBe( "degraded" )
+				expect( auto.checkTrouble[ 1 ].points[ 1 ].at ).toBe( TestSupport::T0 )
+
+				var hour = fetch( "?range=1h" )
+				expect( hour.range ).toBe( "1h" )
+				expect( hour.series.len() ).toBe( 1 )
+				expect( hour.checkTrouble.len() ).toBe( 0 )
+				expect( fetch( "?range=24h" ).bucketMs ).toBe( 300000 )
+			} )
+
+			it( "removes a server with its heartbeats and errors, and takes it back when it registers again", () => {
+				var session  = TestSupport::login( variables.app )
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				var remove = ( string token ) => variables.app.inject( {
+					method  : "DELETE",
+					url     : "/api/ui/servers/" & serverId,
+					cookies : session.cookies,
+					headers : { "X-CSRF-Token": token }
+				} ).statusCode
+				expect( remove( "" ) ).toBe( 403 )
+				expect( remove( session.csrfToken ) ).toBe( 204 )
+				expect( remove( session.csrfToken ) ).toBe( 404 )
+				for ( var table in [ "Servers", "Heartbeats", "ErrorGroups", "Errors", "ErrorCounts" ] ) {
+					expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM #table#" ).Total ).toBe( 0 )
+				}
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() ).statusCode ).toBe( 409 )
+				expect( TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).statusCode ).toBe( 200 )
+			} )
+
+			it( "filters error groups by server, environment, type, text and time", () => {
+				var session = TestSupport::login( variables.app )
+				var other   = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21"
+				var staging = TestSupport::registration( other, "second" )
+				staging.environment = "staging"
+				var firstId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				TestSupport::ingest( variables.app, "/register", staging )
+				// seen ten seconds after the other, so it lists first
+				var timeout = TestSupport::error( fingerprint = "2222222222222222222222222222222222222222", message = "Timed out after 100% of 8_seconds", occurredAt = "2026-12-03T20:00:20Z" )
+				timeout.type = "Api.Timeout"
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error(), timeout ] ) )
+				variables.svc.clock.advance( 3 * 3600000 )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( other, [ TestSupport::error( occurredAt = "2026-12-03T23:00:00Z" ) ] ) )
+
+				var list  = ( string query = "" ) => variables.app.inject( { url: "/api/ui/errors" & query, cookies: session.cookies } ).json()
+				var names = ( string query ) => list( query ).groups.map( ( g ) => g.serverName & ":" & g.type ).toList()
+				var all   = list()
+				expect( all.groups.len() ).toBe( 3 )
+				expect( all.window ).toBe( "all" )
+				expect( all.servers.len() ).toBe( 2 )
+				expect( all.environments ).toBe( [ "production", "staging" ] )
+				expect( all.types ).toBe( [ "Api.Timeout", "database" ] )
+				expect( names( "?server=" & firstId ) ).toBe( "feedhouse-prod:Api.Timeout,feedhouse-prod:database" )
+				expect( names( "?environment=staging" ) ).toBe( "second:database" )
+				expect( names( "?type=Api.Timeout" ) ).toBe( "feedhouse-prod:Api.Timeout" )
+				expect( names( "?q=REFUSED" ) ).toBe( "second:database,feedhouse-prod:database" )
+				// % and _ in the search are themselves, not wildcards
+				expect( names( "?q=100%25+of+8_sec" ) ).toBe( "feedhouse-prod:Api.Timeout" )
+				expect( names( "?q=1%25%25" ) ).toBe( "" )
+				expect( names( "?window=1h" ) ).toBe( "second:database" )
+				expect( list( "?window=24h" ).groups.len() ).toBe( 3 )
+			} )
+
+			it( "counts a group's occurrences within the window, in bars", () => {
+				var session = TestSupport::login( variables.app )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [
+					TestSupport::error( occurredAt = "2026-12-03T17:10:00Z" ),
+					TestSupport::error( occurredAt = "2026-12-03T19:58:00Z" ),
+					TestSupport::error( occurredAt = "2026-12-03T19:59:00Z" ),
+					TestSupport::error( occurredAt = "2026-12-03T20:00:00Z" )
+				] ) )
+				var day = variables.app.inject( { url: "/api/ui/errors?window=24h", cookies: session.cookies } ).json()
+				expect( day.trend.barMs ).toBe( 3600000 )
+				expect( day.groups[ 1 ].count ).toBe( 4 )
+				expect( day.groups[ 1 ].trend.len() ).toBe( 24 )
+				expect( day.groups[ 1 ].rangeCount ).toBe( 4 )
+				// the bars end with the 5 minutes "now" is in: 20:05, so the last covers 19:05 to 20:05
+				expect( day.groups[ 1 ].trend[ 24 ] ).toBe( 3 )
+				expect( day.groups[ 1 ].trend[ 22 ] ).toBe( 1 )
+
+				var hour = variables.app.inject( { url: "/api/ui/errors?window=1h", cookies: session.cookies } ).json()
+				expect( hour.groups[ 1 ].trend.len() ).toBe( 12 )
+				expect( hour.groups[ 1 ].rangeCount ).toBe( 3 )
+				expect( hour.groups[ 1 ].trend[ 11 ] ).toBe( 2 )
+				expect( hour.groups[ 1 ].trend[ 12 ] ).toBe( 1 )
+			} )
+
+			it( "resolves and mutes error groups: a resolved one comes back when its error does, a muted one doesn't", () => {
+				var session = TestSupport::login( variables.app )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var other = TestSupport::error( fingerprint = "1111111111111111111111111111111111111111", message = "Something else" )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error(), other ] ) )
+
+				var ids    = ( string state = "" ) => variables.app.inject( { url: "/api/ui/errors" & ( len( state ) ? "?state=" & state : "" ), cookies: session.cookies } ).json().groups.map( ( g ) => g.message )
+				var change = ( any body, string token = session.csrfToken ) => variables.app.inject( {
+					method  : "POST",
+					url     : "/api/ui/errors/state",
+					cookies : session.cookies,
+					headers : { "X-CSRF-Token": token },
+					body    : body
+				} ).statusCode
+				var open     = variables.app.inject( { url: "/api/ui/errors", cookies: session.cookies } ).json().groups
+				var refused  = open.filter( ( g ) => g.message == "Connection refused" )[ 1 ].id
+				var somewhat = open.filter( ( g ) => g.message == "Something else" )[ 1 ].id
+
+				expect( change( { action: "resolve", ids: [ refused ] }, "" ) ).toBe( 403 )
+				expect( change( { action: "delete", ids: [ refused ] } ) ).toBe( 400 )
+				expect( change( { action: "resolve", ids: [] } ) ).toBe( 400 )
+				expect( change( { action: "resolve", ids: [ refused ] } ) ).toBe( 204 )
+				expect( change( { action: "mute", ids: [ somewhat ] } ) ).toBe( 204 )
+				expect( ids() ).toBe( [] )
+				expect( ids( "resolved" ) ).toBe( [ "Connection refused" ] )
+				expect( ids( "muted" ) ).toBe( [ "Something else" ] )
+				expect( ids( "all" ).len() ).toBe( 2 )
+
+				variables.svc.clock.advance( 60000 )
+				var again = TestSupport::error( fingerprint = "1111111111111111111111111111111111111111", message = "Something else", occurredAt = "2026-12-03T20:01:00Z" )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error( occurredAt = "2026-12-03T20:01:00Z" ), again ] ) )
+				expect( ids() ).toBe( [ "Connection refused" ] )
+				expect( ids( "muted" ) ).toBe( [ "Something else" ] )
+
+				expect( change( { action: "unmute", ids: [ somewhat ] } ) ).toBe( 204 )
+				expect( ids().len() ).toBe( 2 )
+				expect( change( { action: "resolve", ids: [ refused, somewhat ] } ) ).toBe( 204 )
+				expect( change( { action: "reopen", ids: [ refused ] } ) ).toBe( 204 )
+				expect( ids() ).toBe( [ "Connection refused" ] )
 			} )
 
 			it( "answers unknown API paths with JSON, not the dashboard page", () => {
