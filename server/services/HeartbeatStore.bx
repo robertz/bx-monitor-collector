@@ -51,6 +51,18 @@ class {
 		return counts
 	}
 
+	/** Of those, the ones the agent dropped without sending: counted, but there is nothing to show for them. */
+	struct function droppedCountsSince( required numeric since ) {
+		var counts = {}
+		variables.db.rows(
+			"SELECT ServerId, SUM( DroppedErrors ) AS Total FROM Heartbeats WHERE ReceivedAt >= ? GROUP BY ServerId",
+			[ arguments.since ]
+		).each( ( r ) => {
+			counts[ r.ServerId ] = int( r.Total )
+		} )
+		return counts
+	}
+
 	numeric function errorCountSince( required string serverId, required numeric since ) {
 		var found = variables.db.row(
 			"SELECT COALESCE( SUM( ReportedErrorCount + DroppedErrors ), 0 ) AS Total FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?",

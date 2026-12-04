@@ -40,7 +40,9 @@ export interface Server {
   stopReason?: string
   uptimeSec?: number
   heartbeatIntervalSec: number
+  /** Errors reported in the last 24 hours, including those the agent dropped without sending. */
   errors24h: number
+  droppedErrors24h: number
   latest: LatestNumbers
 }
 

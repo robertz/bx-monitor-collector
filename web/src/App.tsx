@@ -78,6 +78,6 @@ export default function App() {
 
 function TabStatus() {
   const servers = useServers()
-  useTabStatus(servers.data?.servers)
+  useTabStatus(servers.data?.servers, servers.isError)
   return null
 }

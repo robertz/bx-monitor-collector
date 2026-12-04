@@ -88,10 +88,11 @@ class {
 
 		arguments.router.get( "/servers", ( req, res ) => {
 			var now    = clock.now()
-			var counts = heartbeats.errorCountsSince( now - static.DAY_MS )
+			var counts  = heartbeats.errorCountsSince( now - static.DAY_MS )
+			var dropped = heartbeats.droppedCountsSince( now - static.DAY_MS )
 			res.json( {
 				now     : now,
-				servers : servers.list().map( ( row ) => ServerStore::view( row, now, counts[ row.Id ] ?: 0 ) )
+				servers : servers.list().map( ( row ) => ServerStore::view( row, now, counts[ row.Id ] ?: 0, dropped[ row.Id ] ?: 0 ) )
 			} )
 		} )
 
@@ -105,7 +106,7 @@ class {
 			var span  = static.RANGES[ range ]
 			res.json( {
 				now          : now,
-				server       : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ) ),
+				server       : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ), heartbeats.droppedCountsSince( now - static.DAY_MS )[ row.Id ] ?: 0 ),
 				checks       : Values::json( row.Checks ?: "", [] ),
 				range        : range,
 				rangeMs      : span.ms,

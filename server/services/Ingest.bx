@@ -96,6 +96,14 @@ class {
 		if ( !static.STATUSES.contains( status ) ) {
 			ApiError::badRequest( "status must be one of: #static.STATUSES.toList( ', ' )#" )
 		}
+		var checks = capped( Values::list( p, "checks" ).filter( ( c ) => isStruct( c ) ), static.MAX_CHECKS )
+		// the protocol says status is the worst of the checks; an agent that says better than its checks is not believed
+		for ( var check in checks ) {
+			var checkStatus = lcase( Values::str( check, "status", 20 ) )
+			if ( static.STATUSES.find( checkStatus ) > static.STATUSES.find( status ) ) {
+				status = checkStatus
+			}
+		}
 		// optional: only agents that see request events send it
 		var hasRequests = isStruct( p.requests ?: "" )
 		var requests    = hasRequests ? p.requests : {}
@@ -112,7 +120,7 @@ class {
 			requestErrorCount  : Values::num( requests, "errorCount" ),
 			p50Ms              : Values::num( requests, "p50Ms" ),
 			p95Ms              : Values::num( requests, "p95Ms" ),
-			checks             : capped( Values::list( p, "checks" ).filter( ( c ) => isStruct( c ) ), static.MAX_CHECKS ),
+			checks             : checks,
 			routes             : capped( Values::list( requests, "byRoute" ).filter( ( r ) => isStruct( r ) ), static.MAX_ROUTES ),
 			reportedErrorCount : reported.len(),
 			droppedErrors      : Values::count( p, "droppedErrors" )
@@ -122,13 +130,19 @@ class {
 		var heartbeats = variables.heartbeats
 		var errors     = variables.errors
 		// the insert comes first: the transaction starts as a write, which SQLite needs to queue writers rather than refuse one
-		variables.db.inTransaction( () => {
-			var heartbeatId = heartbeats.add( target.Id, beat, now )
-			for ( var e in reported ) {
-				errors.record( target.Id, e, now )
-			}
-			servers.heartbeat( target.Id, heartbeatId, status, beat.uptimeSec, now )
-		} )
+		try {
+			variables.db.inTransaction( () => {
+				var heartbeatId = heartbeats.add( target.Id, beat, now )
+				for ( var e in reported ) {
+					errors.record( target.Id, e, now )
+				}
+				servers.heartbeat( target.Id, heartbeatId, status, beat.uptimeSec, now )
+			} )
+		} catch ( database failure ) {
+			// removed from the dashboard between the lookup above and the write: unknown now, so 409 like any other
+			knownServer( target.AgentId )
+			rethrow;
+		}
 	}
 
 	/**

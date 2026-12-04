@@ -289,6 +289,62 @@ class extends="testbox.system.BaseSpec" {
 				expect( ids() ).toBe( [ "Connection refused" ] )
 			} )
 
+			it( "takes the worst of a heartbeat's checks over the status the agent gave", () => {
+				var session  = TestSupport::login( variables.app )
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				var beat     = TestSupport::heartbeat()
+				beat.status = "ok"
+				beat.checks = [ { name: "datasource:main", status: "down", latencyMs: 0, detail: "refused" }, { name: "disk", status: "degraded" } ]
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beat ).statusCode ).toBe( 204 )
+
+				var detail = variables.app.inject( { url: "/api/ui/servers/" & serverId, cookies: session.cookies } ).json()
+				expect( detail.server.reportedStatus ).toBe( "down" )
+				var trouble = {}
+				for ( var check in detail.checkTrouble ) {
+					trouble[ check.name ] = check.points[ 1 ].status
+				}
+				expect( trouble ).toBe( { "datasource:main": "down", "disk": "degraded" } )
+			} )
+
+			it( "reopens a resolved error on any new occurrence, whatever time the agent stamped it with", () => {
+				var session = TestSupport::login( variables.app )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error( occurredAt = "2026-12-03T20:00:10Z" ) ] ) )
+				var open = () => variables.app.inject( { url: "/api/ui/errors", cookies: session.cookies } ).json().groups
+				var id   = open()[ 1 ].id
+				variables.app.inject( {
+					method  : "POST",
+					url     : "/api/ui/errors/state",
+					cookies : session.cookies,
+					headers : { "X-CSRF-Token": session.csrfToken },
+					body    : { action: "resolve", ids: [ id ] }
+				} )
+				expect( open().len() ).toBe( 0 )
+				// an agent whose clock stepped back, or errors sent out of order
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error( occurredAt = "2026-12-03T19:59:00Z" ) ] ) )
+				expect( open().len() ).toBe( 1 )
+				expect( open()[ 1 ].count ).toBe( 2 )
+			} )
+
+			it( "says how many of a server's errors the agent dropped, and leaves untyped errors out of the type list", () => {
+				var session = TestSupport::login( variables.app )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var untyped = TestSupport::error()
+				untyped.type = ""
+				var beat = TestSupport::heartbeat( errors = [ untyped ] )
+				beat.droppedErrors = 4
+				TestSupport::ingest( variables.app, "/heartbeat", beat )
+
+				var listed = variables.app.inject( { url: "/api/ui/servers", cookies: session.cookies } ).json().servers[ 1 ]
+				expect( listed.errors24h ).toBe( 5 )
+				expect( listed.droppedErrors24h ).toBe( 4 )
+				var one = variables.app.inject( { url: "/api/ui/servers/" & listed.id, cookies: session.cookies } ).json().server
+				expect( one.droppedErrors24h ).toBe( 4 )
+				var list = variables.app.inject( { url: "/api/ui/errors", cookies: session.cookies } ).json()
+				expect( list.groups.len() ).toBe( 1 )
+				expect( list.types ).toBe( [] )
+			} )
+
 			it( "answers unknown API paths with JSON, not the dashboard page", () => {
 				var res = variables.app.inject( "/api/nope" )
 				expect( res.statusCode ).toBe( 404 )

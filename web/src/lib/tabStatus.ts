@@ -10,9 +10,10 @@ function icon(color: string): string {
 
 /**
  * Puts the worst of what the servers are doing in the tab's title and icon,
- * so a pinned or background tab still says when something needs a look.
+ * so a pinned or background tab still says when something needs a look,
+ * including that the collector itself has stopped answering.
  */
-export function useTabStatus(servers: Server[] | undefined) {
+export function useTabStatus(servers: Server[] | undefined, unreachable: boolean) {
   useEffect(() => {
     const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     const original = link?.href
@@ -23,6 +24,13 @@ export function useTabStatus(servers: Server[] | undefined) {
   }, [])
 
   useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    // the last answer says nothing about now: a tab that kept showing it would hide the outage
+    if (unreachable) {
+      document.title = 'collector unreachable · bx-monitor'
+      if (link) link.href = icon(COLORS.bad)
+      return
+    }
     if (!servers) return
     const online = servers.filter((s) => s.state === 'online')
     const tally = [
@@ -36,7 +44,6 @@ export function useTabStatus(servers: Server[] | undefined) {
     document.title = parts.length ? `${parts.join(', ')} · bx-monitor` : 'bx-monitor'
 
     const color = lost || down ? COLORS.bad : stale || degraded ? COLORS.warn : online.length ? COLORS.ok : COLORS.idle
-    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (link) link.href = icon(color)
-  }, [servers])
+  }, [servers, unreachable])
 }

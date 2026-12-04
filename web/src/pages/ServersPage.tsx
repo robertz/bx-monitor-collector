@@ -5,7 +5,7 @@ import type { Server } from '../api/types'
 import HeapBar from '../components/HeapBar'
 import StatusPill from '../components/StatusPill'
 import { useCollectorNow } from '../lib/clock'
-import { ago, count, duration, millis, percent } from '../lib/format'
+import { ago, count, duration, millis, percent, plural } from '../lib/format'
 
 /** Trouble first: lost, then stale, then online, with stopped last. */
 const ORDER = { lost: 0, stale: 1, online: 2, stopped: 3 } as const
@@ -24,6 +24,14 @@ const SORTS = {
 type SortName = keyof typeof SORTS
 
 const VIEW_KEY = 'bxmonitor.serversView'
+
+function storedView(): string | null {
+  try {
+    return localStorage.getItem(VIEW_KEY)
+  } catch {
+    return null
+  }
+}
 
 function heapFraction(server: Server): number {
   const { heapUsed, heapMax } = server.latest
@@ -44,11 +52,11 @@ export default function ServersPage() {
   const servers = useServers()
   const now = useCollectorNow(servers.data?.now, servers.dataUpdatedAt)
   const [params, setParams] = useSearchParams()
-  const [view, setView] = useState<'cards' | 'table'>(() => (localStorage.getItem(VIEW_KEY) === 'table' ? 'table' : 'cards'))
+  const [view, setView] = useState<'cards' | 'table'>(() => (storedView() === 'table' ? 'table' : 'cards'))
   const environment = params.get('env') ?? ''
   const tag = params.get('tag') ?? ''
   const search = params.get('q') ?? ''
-  const sort: SortName = (params.get('sort') ?? '') in SORTS ? (params.get('sort') as SortName) : 'status'
+  const sort: SortName = Object.hasOwn(SORTS, params.get('sort') ?? '') ? (params.get('sort') as SortName) : 'status'
 
   if (servers.isPending) {
     return <p className="page-note">Loading servers…</p>
@@ -98,7 +106,11 @@ export default function ServersPage() {
   }
 
   function choose(next: 'cards' | 'table') {
-    localStorage.setItem(VIEW_KEY, next)
+    try {
+      localStorage.setItem(VIEW_KEY, next)
+    } catch {
+      // storage is blocked for this site: the choice lasts until the page is left
+    }
     setView(next)
   }
 
@@ -191,8 +203,23 @@ export default function ServersPage() {
 
 function ErrorsLink({ server }: { server: Server }) {
   if (server.errors24h === 0) return <>0</>
+  const dropped = server.droppedErrors24h
+  const listed = server.errors24h - dropped
+  // the agent counts the errors it had no room to send; there is nothing to list for those
+  const droppedNote = dropped > 0 ? `${plural(dropped, 'error')} dropped by the agent before sending` : ''
+  if (listed <= 0) {
+    return (
+      <span className="has-errors" title={`${droppedNote}: counted, but there is nothing to show for them`}>
+        {count(server.errors24h)}
+      </span>
+    )
+  }
   return (
-    <Link className="has-errors" to={`/errors?server=${server.id}&window=24h&state=all`} title="See this server’s errors from the last 24 hours">
+    <Link
+      className="has-errors"
+      to={`/errors?server=${server.id}&window=24h&state=all`}
+      title={`See this server’s errors from the last 24 hours${droppedNote ? ` (not listed: ${droppedNote})` : ''}`}
+    >
       {count(server.errors24h)}
     </Link>
   )

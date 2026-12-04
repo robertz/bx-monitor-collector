@@ -109,7 +109,7 @@ class {
 	}
 
 	/** A row as the dashboard gets it. */
-	static struct function view( required struct row, required numeric now, numeric errors24h = 0 ) {
+	static struct function view( required struct row, required numeric now, numeric errors24h = 0, numeric dropped24h = 0 ) {
 		var r     = arguments.row
 		var state = Status::compute( r, arguments.now )
 		return Values::compact( {
@@ -133,6 +133,7 @@ class {
 			uptimeSec            : Values::numberOrNull( r.UptimeSec ?: "" ),
 			heartbeatIntervalSec : r.HeartbeatIntervalSec,
 			errors24h            : arguments.errors24h,
+			droppedErrors24h     : arguments.dropped24h,
 			latest               : Values::compact( {
 				heapUsed          : Values::numberOrNull( r.HeapUsed ?: "" ),
 				heapMax           : Values::numberOrNull( r.HeapMax ?: "" ),

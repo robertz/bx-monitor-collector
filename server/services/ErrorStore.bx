@@ -69,7 +69,7 @@ class {
 			)
 		} else {
 			variables.db.execute(
-				"UPDATE ErrorGroups SET Count = Count + 1, FirstSeenAt = ? WHERE Id = ?",
+				"UPDATE ErrorGroups SET Count = Count + 1, FirstSeenAt = ?, ResolvedAt = NULL WHERE Id = ?",
 				[ min( e.occurredAt, existing.FirstSeenAt ), existing.Id ]
 			)
 		}
@@ -175,7 +175,7 @@ class {
 	}
 
 	array function types() {
-		return variables.db.rows( "SELECT DISTINCT Type FROM ErrorGroups ORDER BY Type" ).map( ( r ) => r.Type )
+		return variables.db.rows( "SELECT DISTINCT Type FROM ErrorGroups WHERE Type <> '' ORDER BY Type" ).map( ( r ) => r.Type )
 	}
 
 	/**
