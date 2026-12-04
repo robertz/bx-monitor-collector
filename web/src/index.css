@@ -691,6 +691,8 @@ td:last-child {
 
 .error-list {
   display: grid;
+  /* minmax(0, …): a long stack trace scrolls inside its box instead of widening the page */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
 }
 
@@ -760,6 +762,7 @@ td:last-child {
 
 .samples {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
   margin: 0.85rem 0 0 1.6rem;
   padding-top: 0.85rem;
@@ -768,6 +771,7 @@ td:last-child {
 
 .sample {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.3rem;
 }
 
