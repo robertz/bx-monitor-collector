@@ -1,6 +1,6 @@
 /**
  * boxlang run-tests.bxs   (run from server/; needs `box install`)
- * SQLite always; MySQL too when MONITOR_TEST_MYSQL_HOST is set.
+ * SQLite by default; MySQL with MONITOR_TEST_DRIVER=mysql (see tests/helpers/TestSupport.bx).
  */
 tb = new "testbox.system.TestBox"( directory = "tests.specs", reporter = "text" )
 println( tb.run() )

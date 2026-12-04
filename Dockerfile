@@ -1,8 +1,9 @@
 # Same shape as Feedhouse's and dt-next's Dockerfiles.
 
 # ── Dashboard ────────────────────────────────────────────────────────────
-# Vite 8 needs Node 20.19+ or 22+.
-FROM node:26-alpine AS web
+# Vite 8 needs Node 20.19+ or 22+. Built on the builder's own platform: the
+# output is static files, the same for every architecture the image targets.
+FROM --platform=$BUILDPLATFORM node:26-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
