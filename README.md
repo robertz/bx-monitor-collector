@@ -4,6 +4,14 @@ A self-hosted collector and dashboard for BoxLang servers running the `bx-monito
 
 You run it yourself. It makes no outbound requests and reports to nobody. It is one container with one volume (SQLite), or it can use a MySQL or MariaDB you already run.
 
+![The servers page: one card per server with its state, heap, uptime and errors](docs/screenshots/servers.png)
+
+| One server | Errors |
+| --- | --- |
+| ![A server's page: charts, runtime, health checks and top routes](docs/screenshots/server.png) | ![The errors page: grouped errors with a trend and recent occurrences](docs/screenshots/errors.png) |
+
+The screenshots show the sample data from [the fake agent](#see-it-with-sample-data).
+
 ## Quick start
 
 You need Docker. Pick an API key (`openssl rand -hex 32` makes one) and a password for the dashboard, then:
