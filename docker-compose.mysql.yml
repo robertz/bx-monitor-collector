@@ -11,6 +11,8 @@
 
 services:
   collector:
+    # pulled; `docker compose up -d --build` builds it from this checkout instead
+    image: ghcr.io/robertz/bx-monitor-collector:latest
     build:
       context: .
       target: app

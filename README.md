@@ -6,10 +6,25 @@ You run it yourself. It makes no outbound requests and reports to nobody. It is 
 
 ## Quick start
 
-You need Docker with Compose.
+You need Docker. Pick an API key (`openssl rand -hex 32` makes one) and a password for the dashboard, then:
 
 ```bash
-git clone <this repository> bx-monitor-collector
+docker run -d --name bx-monitor-collector --restart unless-stopped \
+  -p 8080:8080 -v bx-monitor-data:/data \
+  -e MONITOR_API_KEYS=<key> -e MONITOR_ADMIN_USER=admin -e MONITOR_ADMIN_PASSWORD=<password> \
+  ghcr.io/robertz/bx-monitor-collector:latest
+```
+
+Open <http://localhost:8080> and log in with the admin username and password. Everything it stores is in the `bx-monitor-data` volume.
+
+The collector refuses to start without an API key and an admin login. It never runs open.
+
+The image is built for amd64 and arm64. `latest` follows `main`; a release also has its version as a tag (`:0.1.0`), which is the one to pin in production.
+
+### With Compose
+
+```bash
+git clone https://github.com/robertz/bx-monitor-collector.git
 cd bx-monitor-collector
 cp .env.example .env
 ```
@@ -28,30 +43,21 @@ Then start it:
 docker compose up -d
 ```
 
-Open <http://localhost:8080> and log in with the admin username and password. The first start builds the image, which takes a minute or two; after that it starts in a few seconds.
-
-The collector refuses to start without an API key and an admin login. It never runs open.
+That pulls the published image. To build the image from the checkout instead, run `docker compose up -d --build`.
 
 ### See it with sample data
 
 The dashboard is empty until a server registers. To fill it with six pretend servers:
 
 ```bash
-docker compose exec collector boxlang scripts/fake-agent.bxs
+docker exec -it bx-monitor-collector boxlang scripts/fake-agent.bxs
 ```
+
+With Compose, that is `docker compose exec collector boxlang scripts/fake-agent.bxs`.
 
 Leave it running and watch the dashboard. Most servers stay online, one reports a degraded check and errors, one skips heartbeats (in and out of `stale`), one deregisters (`stopped`) and one goes silent (`stale` after a minute, `lost` after two and a half). Stop it with Ctrl+C.
 
-To see every state within half a minute, set `MONITOR_HEARTBEAT_INTERVAL_SEC=5` in `.env` and run `docker compose up -d` again before starting the fake agent. Set it back afterwards: real servers are told to use whatever interval is set here.
-
-### Without Compose
-
-```bash
-docker build -t bx-monitor-collector .
-docker run -d --name bx-monitor-collector -p 8080:8080 -v bx-monitor-data:/data \
-  -e MONITOR_API_KEYS=<key> -e MONITOR_ADMIN_USER=admin -e MONITOR_ADMIN_PASSWORD=<password> \
-  bx-monitor-collector
-```
+To see every state within half a minute, start the collector with `MONITOR_HEARTBEAT_INTERVAL_SEC=5` (in `.env`, or as another `-e`) before starting the fake agent. Set it back afterwards: real servers are told to use whatever interval is set here.
 
 ### With MySQL or MariaDB
 
