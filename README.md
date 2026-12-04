@@ -152,6 +152,25 @@ location /api/v1/ {
 
 Keep the proxy's body limit at or above `MONITOR_MAX_BODY_BYTES`, or the proxy answers `413` before the collector can.
 
+## Deploying
+
+`production/` holds what one server needs to run the collector from `main` behind a Cloudflare Tunnel, building the image on the server instead of pulling the published one. Set it up once:
+
+```bash
+mkdir -p ~/containers/bx-monitor-collector && cd ~/containers/bx-monitor-collector
+curl -fsSLO https://raw.githubusercontent.com/robertz/bx-monitor-collector/main/production/deploy.sh
+curl -fsSL -o production.env https://raw.githubusercontent.com/robertz/bx-monitor-collector/main/production/production.env.example
+chmod +x deploy.sh && chmod 600 production.env
+```
+
+Fill in `production.env` (the API key and the admin login), put the tunnel's connector token in `.env` as `TUNNEL_TOKEN=...`, and point the tunnel's public hostname at `http://collector:8080`. Then, now and for every later deploy:
+
+```bash
+./deploy.sh
+```
+
+It pulls `main` into `src/`, builds the image, runs the specs in it and only then replaces the running collector; if the specs fail, the collector is left as it was. `SKIP_TESTS=1 ./deploy.sh` skips them. `./compose.sh` is `docker compose` for the deployment (`./compose.sh logs -f collector`). `.env` can also set `REPO_REF`, `COLLECTOR_MEMORY` (1g) and `COLLECTOR_CPUS` (1).
+
 ## Data and backups
 
 With SQLite everything is in the `/data` volume: `monitor.db` and its `-wal` and `-shm` files. Stop the collector before copying them, so the copy is consistent:

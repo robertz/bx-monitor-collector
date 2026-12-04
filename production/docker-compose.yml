@@ -1,0 +1,72 @@
+# Production: bx-monitor-collector behind a Cloudflare Zero Trust tunnel, with SQLite.
+#
+# Not run from the repo. On the server, a deployment folder (e.g.
+# ~/Containers/bx-monitor-collector) holds just deploy.sh, .env and
+# production.env; deploy.sh pulls REPO_REF (main) into its src/ and runs this
+# file from there, with the deployment folder as the project directory, so src,
+# .env and production.env below are that folder's. See README.md, "Deploying".
+#
+# No ports are published. cloudflared dials out to Cloudflare, and the tunnel's
+# public hostname (set in the Zero Trust dashboard) points at http://collector:8080.
+
+name: bx-monitor-collector
+
+services:
+  collector:
+    # deploy.sh's clone of the repo; the Dockerfile's last stage is the specs (deploy.sh runs them)
+    build:
+      context: src
+      target: app
+    image: bx-monitor-collector:latest
+    restart: unless-stopped
+    # the JVM sizes its heap (65%) and threads from these (Dockerfile, JAVA_OPTS);
+    # without them it would size itself for the whole host
+    mem_limit: ${COLLECTOR_MEMORY:-1g}
+    cpus: ${COLLECTOR_CPUS:-1}
+    env_file: production.env
+    # it needs no Linux capabilities (8080 isn't a privileged port), and can't gain any
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # fixed here, whatever production.env says
+      PORT: "8080"
+      MONITOR_ENV: production
+      MONITOR_DB_DRIVER: sqlite
+      MONITOR_DB_PATH: /data/monitor.db
+      # one proxy in front: cloudflared
+      MONITOR_TRUST_PROXY: "1"
+    volumes:
+      - data:/data
+    networks:
+      - tunnel
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  cloudflared:
+    # pinned; Cloudflare stops supporting a connector about a year after its release,
+    # and the tunnel's page in Zero Trust flags it then
+    image: cloudflare/cloudflared:2026.10.1
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # deploy.sh leaves cloudflared stopped until .env has it
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    networks:
+      - tunnel
+    depends_on:
+      collector:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  # everything the collector stores
+  data: {}
+
+networks:
+  # just the collector and cloudflared
+  tunnel: {}
