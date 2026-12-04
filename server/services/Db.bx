@@ -52,37 +52,19 @@ class {
 	 * Runs work() with its statements as one transaction: all of them happen, or
 	 * (when it throws) none do. Don't nest them.
 	 *
-	 * The transaction runs in a thread of its own, which the caller waits for.
-	 * Under BoxExpress every request shares one BoxLang context, and a
-	 * `transaction` block belongs to the context: opened in a request handler,
-	 * it would take in whatever queries other requests ran meanwhile (they'd
-	 * run on its connection, and be rolled back with it). A thread has a
-	 * context to itself, so the transaction holds only its own statements.
+	 * Needs BoxExpress 0.2.32 or later: before that every request shared one
+	 * BoxLang context, and a transaction opened in one request took in the
+	 * queries of the others.
 	 */
 	function inTransaction( required function work ) {
-		var job  = createObject( "java", "java.util.concurrent.ConcurrentHashMap" ).init()
-		var name = "db-tx-" & createUUID()
-		job.put( "work", arguments.work )
-		job.put( "db", this )
-		bx:thread name=name job=job {
-			try {
-				var outcome = attributes.job.get( "db" ).writing( () => {
-					var result = ""
-					transaction {
-						result = attributes.job.get( "work" )() ?: ""
-					}
-					return result
-				} )
-				attributes.job.put( "result", outcome )
-			} catch ( any e ) {
-				attributes.job.put( "error", e )
+		var job = arguments.work
+		return writing( () => {
+			var result = ""
+			transaction {
+				result = job() ?: ""
 			}
-		}
-		bx:thread action="join" name=name;
-		if ( job.containsKey( "error" ) ) {
-			throw( object = job.get( "error" ) )
-		}
-		return job.get( "result" ) ?: ""
+			return result
+		} )
 	}
 
 	/**

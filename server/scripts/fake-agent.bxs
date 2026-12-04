@@ -72,7 +72,7 @@ function register( required struct agent ) {
 		tags            : arguments.agent.tags,
 		host            : arguments.agent.name & ".internal",
 		runtime         : { boxlangVersion: "1.19.0", javaVersion: "21.0.5", os: "Linux 6.8", runtimeType: arguments.agent.runtimeType },
-		modules         : [ { name: "bx-monitor", version: "0.1.0" }, { name: "boxlang-express", version: "0.2.31" }, { name: "bx-mysql", version: "1.2.0" } ],
+		modules         : [ { name: "bx-monitor", version: "0.1.0" }, { name: "boxlang-express", version: "0.2.32" }, { name: "bx-mysql", version: "1.2.0" } ],
 		startedAt       : isoNow(),
 		agentVersion    : "0.1.0"
 	} )
