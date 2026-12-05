@@ -142,7 +142,11 @@ export default function ErrorsPage() {
           {entries.map((entry) => {
             const isOpen = entry.members.some((m) => m.id === open)
             return (
-              <li key={entry.key} className="card error-group" ref={isOpen ? scrollToLinked : undefined}>
+              <li
+                key={entry.key}
+                className={`card error-group${entry.members.every((m) => m.mutedAt !== undefined || m.resolvedAt !== undefined) ? ' error-settled' : ''}`}
+                ref={isOpen ? scrollToLinked : undefined}
+              >
                 <ErrorRow
                   entry={entry}
                   now={now}

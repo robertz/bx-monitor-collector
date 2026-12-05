@@ -98,7 +98,7 @@ export default function SitesPage() {
 function NewKey({ made, onDone }: { made: CreatedKey; onDone: () => void }) {
   const settings = JSON.stringify({ modules: { bxMonitor: { settings: { collectorUrl: window.location.origin, apiKey: made.secret } } } }, null, 2)
   return (
-    <section className="card new-key" aria-label={`The key for ${made.key.name}`}>
+    <section className="card toned tone-online new-key" aria-label={`The key for ${made.key.name}`}>
       <h2>The key for {made.key.name}</h2>
       <p>Copy it now: it is shown only this once. If it is lost, revoke it and add the site again.</p>
       <p className="new-key-secret">
@@ -126,7 +126,13 @@ function SiteRow({ site, now }: { site: ApiKey; now: number }) {
   const revoked = site.revokedAt !== undefined
   return (
     <tr className={revoked ? 'site-revoked' : undefined}>
-      <th scope="row">{site.name}</th>
+      <th scope="row">
+        <span className={`pill pill-${revoked ? 'stopped' : 'online'} site-pill`}>
+          <span className="pill-dot" aria-hidden="true" />
+          {revoked ? 'revoked' : 'active'}
+        </span>
+        {site.name}
+      </th>
       <td>
         <code>{site.prefix}…</code>
       </td>

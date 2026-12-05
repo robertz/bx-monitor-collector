@@ -3,12 +3,12 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { useRemoveServer, useServer } from '../api/hooks'
 import type { RangeName, RouteStats, Server } from '../api/types'
-import HeapBar from '../components/HeapBar'
 import Sparkline from '../components/Sparkline'
 import StatusPill from '../components/StatusPill'
 import StatusStrip from '../components/StatusStrip'
+import Vital from '../components/Vital'
 import { useCollectorNow } from '../lib/clock'
-import { ago, bytes, count, dateTime, duration, millis, percent, span as spanOf } from '../lib/format'
+import { ago, bytes, count, dateTime, duration, millis, percent, plural, span as spanOf } from '../lib/format'
 
 const RANGES: RangeName[] = ['1h', '6h', '24h']
 
@@ -48,6 +48,10 @@ export default function ServerDetailPage() {
       : talking
         ? server.uptimeSec + (now - server.lastHeartbeatAt) / 1000
         : server.uptimeSec
+  const latest = server.latest
+  const heap = latest.heapUsed !== undefined && latest.heapMax ? latest.heapUsed / latest.heapMax : undefined
+  // a server that says it is degraded or down is trouble even while its heartbeats arrive
+  const tone = server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
   const rangeLabel = spanOf(rangeMs)
   const bucketLabel = spanOf(bucketMs)
   const span = {
@@ -59,6 +63,7 @@ export default function ServerDetailPage() {
   }
   const heapMax = Math.max(0, ...series.map((p) => p.heapMax ?? 0))
   const reported = new Set(series.map((p) => p.at))
+  const busiest = Math.max(1, ...topRoutes.map((r) => r.count))
   const routes = [...topRoutes].sort((a, b) => ROUTE_SORTS[routeSort](b) - ROUTE_SORTS[routeSort](a) || b.count - a.count)
 
   function setRange(next: RangeName) {
@@ -81,27 +86,55 @@ export default function ServerDetailPage() {
       <p className="crumb">
         <Link to="/">Servers</Link> <span aria-hidden="true">/</span>
       </p>
-      <div className="page-head">
-        <h1>{server.name}</h1>
-        <StatusPill state={server.state} reported={server.reportedStatus} />
-      </div>
-      <div className="tags">
-        {server.environment && <span className="tag tag-env">{server.environment}</span>}
-        {server.tags.map((name) => (
-          <span key={name} className="tag">
-            {name}
-          </span>
-        ))}
-      </div>
-      {server.state === 'stopped' && server.stoppedAt !== undefined && (
-        <p className="notice">
-          Shut down {ago(now - server.stoppedAt)}
-          {server.stopReason ? ` (${server.stopReason})` : ''}. The numbers below are the last it reported.
-        </p>
-      )}
-      {server.state === 'lost' && (
-        <p className="notice notice-lost">No heartbeat since {dateTime(server.lastSeenAt)}, and it never said it was shutting down.</p>
-      )}
+      <header className={`card toned hero tone-${tone}${talking ? '' : ' is-quiet'}`}>
+        <div className="page-head">
+          <h1>{server.name}</h1>
+          <StatusPill state={server.state} reported={server.reportedStatus} />
+          {server.host && <span className="card-host">{server.host}</span>}
+        </div>
+        <div className="tags">
+          {server.environment && <span className="tag tag-env">{server.environment}</span>}
+          {server.tags.map((name) => (
+            <span key={name} className="tag">
+              {name}
+            </span>
+          ))}
+        </div>
+        {server.state === 'stale' && <p className="card-absence">Heartbeat overdue: nothing for {duration((now - server.lastSeenAt) / 1000)}.</p>}
+        {server.state === 'stopped' && server.stoppedAt !== undefined && (
+          <p className="card-absence">
+            Shut down {ago(now - server.stoppedAt)}
+            {server.stopReason ? ` (${server.stopReason})` : ''}. The numbers below are the last it reported.
+          </p>
+        )}
+        {server.state === 'lost' && <p className="card-absence">No heartbeat since {dateTime(server.lastSeenAt)}, and it never said it was shutting down.</p>}
+        <dl className="vitals vitals-wide" aria-label={talking ? 'Now' : 'When last reported'}>
+          <Vital
+            label="Heap"
+            value={heap === undefined ? '—' : percent(heap)}
+            detail={latest.heapUsed !== undefined && latest.heapMax ? `${bytes(latest.heapUsed)} of ${bytes(latest.heapMax)}` : undefined}
+            fraction={heap}
+          />
+          <Vital
+            label="CPU"
+            value={latest.cpuLoad === undefined ? '—' : percent(latest.cpuLoad)}
+            detail={latest.threadCount === undefined ? undefined : plural(latest.threadCount, 'thread')}
+            fraction={latest.cpuLoad}
+          />
+          <Vital
+            label="p95"
+            value={latest.p95Ms === undefined ? '—' : millis(latest.p95Ms)}
+            detail={latest.p50Ms === undefined ? undefined : `p50 ${millis(latest.p50Ms)}`}
+          />
+          <Vital label={talking ? 'Uptime' : 'Ran for'} value={uptime === undefined ? '—' : duration(uptime)} detail={`seen ${ago(now - server.lastSeenAt)}`} />
+          <Vital
+            label="Errors, 24 h"
+            value={count(server.errors24h)}
+            detail={server.newErrors24h > 0 ? `${count(server.newErrors24h)} new` : `${plural(errorGroups.length, 'open group')}`}
+            tone={server.newErrors24h > 0 ? 'high' : undefined}
+          />
+        </dl>
+      </header>
 
       <section className="card">
         <div className="card-head">
@@ -186,7 +219,6 @@ export default function ServerDetailPage() {
 
       <section className="card">
         <h2>Runtime</h2>
-        <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
         <dl className="kv kv-wide">
           <div>
             <dt>Last seen</dt>
@@ -262,7 +294,13 @@ export default function ServerDetailPage() {
             <tbody>
               {routes.map((route) => (
                 <tr key={route.route}>
-                  <td className="mono">{route.route}</td>
+                  <td className="mono">
+                    {route.route}
+                    <span className="route-share" aria-hidden="true">
+                      <span style={{ width: `${Math.max((route.count / busiest) * 100, 1)}%` }} />
+                      {route.errorCount > 0 && <span className="route-failed" style={{ width: `${Math.max((route.errorCount / busiest) * 100, 0.6)}%` }} />}
+                    </span>
+                  </td>
                   <td className="num">{count(route.count)}</td>
                   <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
                   <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
@@ -331,7 +369,7 @@ function RemoveServer({ server }: { server: Server }) {
   const navigate = useNavigate()
   const running = server.state === 'online' || server.state === 'stale'
   return (
-    <section className="card danger">
+    <section className="card toned danger tone-lost">
       <h2>Remove this server</h2>
       <p>
         Deletes {server.name} from the collector with its heartbeats and errors.{' '}

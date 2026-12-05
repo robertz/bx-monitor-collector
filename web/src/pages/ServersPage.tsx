@@ -4,6 +4,7 @@ import { useServers } from '../api/hooks'
 import type { Server } from '../api/types'
 import MiniTrend from '../components/MiniTrend'
 import StatusPill from '../components/StatusPill'
+import Vital from '../components/Vital'
 import { useCollectorNow } from '../lib/clock'
 import { ago, bytes, clockTime, count, duration, millis, percent, plural } from '../lib/format'
 
@@ -271,31 +272,6 @@ function Absence({ server, now }: { server: Server; now: number }) {
   return <>down {duration((now - server.lastSeenAt) / 1000)}</>
 }
 
-type Tone = 'fine' | 'warm' | 'high'
-
-function toneOf(fraction: number): Tone {
-  return fraction >= 0.9 ? 'high' : fraction >= 0.75 ? 'warm' : 'fine'
-}
-
-/** One of a card's three numbers; `fraction` adds the bar along its foot. */
-function Vital({ label, value, detail, fraction }: { label: string; value: string; detail?: string; fraction?: number }) {
-  const meter = fraction === undefined ? undefined : Math.min(1, Math.max(0, fraction))
-  return (
-    <div className={`vital${meter === undefined ? '' : ` vital-${toneOf(meter)}`}`}>
-      <dt>{label}</dt>
-      <dd>
-        <span className="vital-value">{value}</span>
-        {detail && <span className="vital-detail">{detail}</span>}
-      </dd>
-      {meter !== undefined && (
-        <span className="vital-meter" aria-hidden="true">
-          <span style={{ width: `${Math.max(meter * 100, 2)}%` }} />
-        </span>
-      )}
-    </div>
-  )
-}
-
 /** What a card says across its width when the server isn't simply online. */
 function absenceLine(server: Server, now: number): string {
   const quietFor = duration((now - server.lastSeenAt) / 1000)
@@ -320,7 +296,7 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
   const tone = server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
   const absence = absenceLine(server, now)
   return (
-    <article className={`card server-card tone-${tone}${talking ? '' : ' is-quiet'}`}>
+    <article className={`card toned server-card tone-${tone}${talking ? '' : ' is-quiet'}`}>
       <div className="server-card-head">
         <div className="server-card-title">
           <h2>
@@ -433,7 +409,10 @@ function ServerTable({ servers, now }: { servers: Server[]; now: number }) {
             // numbers from a server that has gone quiet are what it last said: shown, but dimmed
             const dim = talking ? 'num' : 'num muted'
             return (
-              <tr key={server.id}>
+              <tr
+                key={server.id}
+                className={`row-${server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state}`}
+              >
                 <th scope="row">
                   <Link to={`/servers/${server.id}`}>{server.name}</Link>
                   {server.host && <span className="muted host"> {server.host}</span>}

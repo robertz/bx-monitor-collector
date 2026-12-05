@@ -23,8 +23,13 @@ export default function LoginPage({ onLoggedIn }: { onLoggedIn: (session: Sessio
 
   return (
     <main className="login">
-      <form onSubmit={submit} className="card login-card">
-        <h1>bx-monitor</h1>
+      <form onSubmit={submit} className="card toned tone-online login-card">
+        <h1 className="brand">
+          <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+            <path d="M3 17h6l3-9 6 16 3-7h8" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          bx-monitor
+        </h1>
         <label>
           Username
           <input name="username" autoComplete="username" autoFocus required value={username} onChange={(e) => setUsername(e.target.value)} />

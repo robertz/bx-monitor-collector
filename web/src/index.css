@@ -352,6 +352,9 @@ select {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 1.1rem 1.25rem;
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.06),
+    0 10px 24px -18px rgb(0 0 0 / 0.45);
 }
 
 section.card {
@@ -483,36 +486,56 @@ section.card {
   gap: 1rem;
 }
 
-.server-card {
+/* A surface that wears a state: a bar along the top and a wash in its colour, readable from across the room. */
+.toned {
   --tone: var(--idle-solid);
   --tone-text: var(--idle);
   --tone-tint: var(--idle-tint);
   --wash: 7%;
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  height: 100%;
-  padding: 1.15rem 1.15rem 1rem;
   overflow: hidden;
   border-color: color-mix(in srgb, var(--tone) 28%, var(--line));
   background: linear-gradient(180deg, color-mix(in srgb, var(--tone) var(--wash), var(--surface)) 0, var(--surface) 6rem);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.06),
-    0 10px 24px -18px rgb(0 0 0 / 0.45);
-  transition:
-    transform 0.15s,
-    box-shadow 0.15s,
-    border-color 0.15s;
 }
 
-/* the state, readable from across the room: a bar along the top in its colour */
-.server-card::before {
+.toned::before {
   content: '';
   position: absolute;
   inset: 0 0 auto;
   height: 3px;
   background: var(--tone);
+}
+
+.tone-online {
+  --tone: var(--ok-solid);
+  --tone-text: var(--ok);
+  --tone-tint: var(--ok-tint);
+}
+.tone-stale,
+.tone-degraded {
+  --tone: var(--warn-solid);
+  --tone-text: var(--warn);
+  --tone-tint: var(--warn-tint);
+  --wash: 12%;
+}
+.tone-lost,
+.tone-down {
+  --tone: var(--bad-solid);
+  --tone-text: var(--bad);
+  --tone-tint: var(--bad-tint);
+  --wash: 16%;
+}
+
+.server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  height: 100%;
+  padding: 1.15rem 1.15rem 1rem;
+  transition:
+    transform 0.15s,
+    box-shadow 0.15s,
+    border-color 0.15s;
 }
 
 .server-card:hover {
@@ -523,28 +546,8 @@ section.card {
     0 18px 32px -18px rgb(0 0 0 / 0.55);
 }
 
-.server-card.tone-online {
-  --tone: var(--ok-solid);
-  --tone-text: var(--ok);
-  --tone-tint: var(--ok-tint);
-}
-.server-card.tone-stale,
-.server-card.tone-degraded {
-  --tone: var(--warn-solid);
-  --tone-text: var(--warn);
-  --tone-tint: var(--warn-tint);
-  --wash: 12%;
-}
-.server-card.tone-lost,
-.server-card.tone-down {
-  --tone: var(--bad-solid);
-  --tone-text: var(--bad);
-  --tone-tint: var(--bad-tint);
-  --wash: 16%;
-}
-
 /* heartbeats arriving: the dot beats */
-.server-card .pill-online .pill-dot {
+.pill-online .pill-dot {
   animation: beat 2.4s ease-out infinite;
 }
 
@@ -681,45 +684,6 @@ section.card {
   color: var(--text);
   margin: 0;
   overflow-wrap: anywhere;
-}
-
-.heap {
-  display: grid;
-  gap: 0.3rem;
-  font-size: 0.85rem;
-}
-
-.heap-empty {
-  color: var(--text-3);
-  min-height: 2.05rem;
-  align-content: center;
-}
-
-.heap-label {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.heap-track {
-  display: block;
-  width: 100%;
-  height: 6px;
-}
-
-.heap-rail {
-  fill: var(--hover);
-}
-.heap-fine {
-  fill: var(--ok-solid);
-}
-.heap-warm {
-  fill: var(--warn-solid);
-}
-.heap-high {
-  fill: var(--bad-solid);
 }
 
 .facts {
@@ -1082,10 +1046,6 @@ pre {
 
 a.has-errors {
   text-decoration-thickness: 1px;
-}
-
-.heap-last {
-  fill: var(--idle-solid);
 }
 
 .table-card {
@@ -1657,4 +1617,257 @@ a.some-errors {
   font-size: 0.8rem;
   color: var(--text-2);
   overflow-wrap: anywhere;
+}
+
+/* ── The same treatment on every page ──────────────────────────────────── */
+
+.topbar {
+  box-shadow: 0 6px 16px -14px rgb(0 0 0 / 0.5);
+}
+
+/* on a phone the bar wraps to three rows: too much of the screen to keep in view */
+@media (min-width: 720px) {
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+}
+
+.topbar nav a[aria-current='page'] {
+  border-bottom-color: var(--ok-solid);
+}
+
+/* the states to filter by, each a chip with its colour */
+.tally-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.75rem;
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.tally-button::before {
+  content: '';
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--idle-solid);
+}
+
+.tally-online::before {
+  background: var(--ok-solid);
+}
+.tally-stale::before {
+  background: var(--warn-solid);
+}
+.tally-lost::before {
+  background: var(--bad-solid);
+}
+
+.tally-button strong {
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tally-button:disabled::before {
+  background: var(--line-strong);
+}
+
+.tally-lost:not(:disabled):not([aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--bad-solid) 50%, var(--line));
+  background: color-mix(in srgb, var(--bad-solid) 8%, var(--surface));
+}
+
+.tally-stale:not(:disabled):not([aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--warn-solid) 50%, var(--line));
+  background: color-mix(in srgb, var(--warn-solid) 8%, var(--surface));
+}
+
+/* a server's page opens with the same card, wider */
+.hero {
+  display: grid;
+  gap: 0.85rem;
+  padding: 1.25rem 1.25rem 1.15rem;
+  margin-top: 0.5rem;
+}
+
+.hero .page-head {
+  margin: 0;
+}
+
+.hero .card-host {
+  margin: 0;
+}
+
+.vitals-wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
+.vitals-wide .vital-value {
+  font-size: 1.6rem;
+}
+
+.vitals-wide .vital-detail {
+  font-size: 0.78rem;
+}
+
+/* each chart a tile of its own */
+.sparks {
+  gap: 0.75rem;
+}
+
+.spark {
+  padding: 0.7rem 0.8rem 0.55rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+}
+
+.spark figcaption {
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+
+.spark figcaption strong,
+.spark figcaption > span:last-child {
+  color: var(--text);
+}
+
+/* a route's share of the busiest one, its failures in red */
+.route-share {
+  position: relative;
+  display: block;
+  height: 3px;
+  margin-top: 0.35rem;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.route-share span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 80%, var(--surface));
+}
+
+.route-share .route-failed {
+  background: var(--bad-solid);
+}
+
+tbody tr {
+  transition: background 0.12s;
+}
+
+.card tbody tr:hover td,
+.card tbody tr:hover th {
+  background: color-mix(in srgb, var(--hover) 60%, transparent);
+}
+
+.check-rows tr:hover td {
+  background: none;
+}
+
+/* the table of servers: each row edged in its state */
+.server-table tbody tr > :first-child {
+  padding-left: 0.75rem;
+  box-shadow: inset 3px 0 0 var(--idle-solid);
+}
+.server-table tr.row-online > :first-child {
+  box-shadow: inset 3px 0 0 var(--ok-solid);
+}
+.server-table tr.row-stale > :first-child,
+.server-table tr.row-degraded > :first-child {
+  box-shadow: inset 3px 0 0 var(--warn-solid);
+}
+.server-table tr.row-lost > :first-child,
+.server-table tr.row-down > :first-child {
+  box-shadow: inset 3px 0 0 var(--bad-solid);
+}
+.site-table tbody tr > :first-child {
+  box-shadow: none;
+  padding-left: 0;
+}
+
+/* an error still open is edged in red; one resolved or muted is not */
+.error-group {
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--bad-solid) 22%, var(--line));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bad-solid) 7%, var(--surface)) 0, var(--surface) 14rem);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.error-group::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--bad-solid);
+}
+
+.error-group:hover {
+  border-color: color-mix(in srgb, var(--bad-solid) 50%, var(--line));
+}
+
+.error-settled {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.error-settled::before {
+  background: var(--idle-solid);
+}
+
+.error-settled:hover {
+  border-color: var(--line-strong);
+}
+
+.error-message {
+  font-weight: 550;
+  color: var(--text);
+}
+
+.error-count strong {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.site-pill {
+  margin-right: 0.6rem;
+  font-weight: 550;
+}
+
+.new-key {
+  border-color: color-mix(in srgb, var(--ok-solid) 45%, var(--line));
+}
+
+.login {
+  background: radial-gradient(60rem 30rem at 50% -10%, color-mix(in srgb, var(--ok-solid) 12%, transparent), transparent), var(--bg);
+}
+
+.login-card {
+  padding: 2rem 1.75rem 1.75rem;
+  box-shadow:
+    0 2px 4px rgb(0 0 0 / 0.08),
+    0 24px 48px -24px rgb(0 0 0 / 0.55);
+}
+
+.login-card .brand {
+  font-size: 1.35rem;
+}
+
+.empty,
+p.empty {
+  padding: 2rem 1.5rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.danger h2 {
+  color: var(--bad);
 }
