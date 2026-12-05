@@ -51,6 +51,7 @@ class {
 		// servers cascade to heartbeats, error groups and errors
 		arguments.svc.db.execute( "DELETE FROM Servers" )
 		arguments.svc.db.execute( "DELETE FROM Sessions" )
+		arguments.svc.db.execute( "DELETE FROM AlertStates" )
 	}
 
 	static function app( required struct svc ) {

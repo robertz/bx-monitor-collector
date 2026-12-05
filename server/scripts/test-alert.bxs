@@ -1,0 +1,27 @@
+/**
+ * Sends one test message to the alert webhook, to see that it arrives:
+ *
+ *   boxlang scripts/test-alert.bxs
+ *
+ * It reads MONITOR_ALERT_WEBHOOK_URL and MONITOR_ALERT_WEBHOOK_FORMAT as the
+ * collector does, and needs nothing else set.
+ */
+import services.WebhookSender;
+
+sender = new WebhookSender( getSystemSetting( "MONITOR_ALERT_WEBHOOK_URL", "" ), getSystemSetting( "MONITOR_ALERT_WEBHOOK_FORMAT", "json" ) )
+if ( !sender.enabled() ) {
+	println( "MONITOR_ALERT_WEBHOOK_URL is not set, so there is nowhere to send a test message" )
+	createObject( "java", "java.lang.System" ).exit( 1 )
+}
+try {
+	sender.send( {
+		event  : "test",
+		text   : "bx-monitor-collector: this is a test alert. Alerts from the collector will arrive here.",
+		at     : createObject( "java", "java.time.Instant" ).now().toString(),
+		server : { id: "", name: "test", environment: "", host: "" }
+	} )
+	println( "Sent: the webhook accepted the test message" )
+} catch ( any e ) {
+	println( "Not delivered: #e.message#" )
+	createObject( "java", "java.lang.System" ).exit( 1 )
+}

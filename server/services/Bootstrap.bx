@@ -50,6 +50,12 @@ class {
 			retention : {
 				heartbeatDays : int( setting( "HEARTBEAT_RETENTION_DAYS", 7 ) ),
 				errorDays     : int( setting( "ERROR_RETENTION_DAYS", 30 ) )
+			},
+			alerts : {
+				webhookUrl    : setting( "MONITOR_ALERT_WEBHOOK_URL", "" ),
+				webhookFormat : lcase( setting( "MONITOR_ALERT_WEBHOOK_FORMAT", "json" ) ),
+				// the dashboard's address, for the link in each alert
+				publicUrl     : setting( "MONITOR_PUBLIC_URL", "" )
 			}
 		}
 		for ( var section in arguments.overrides ) {
@@ -87,6 +93,12 @@ class {
 		if ( s.retention.heartbeatDays < 1 || s.retention.errorDays < 1 ) {
 			issues.append( "HEARTBEAT_RETENTION_DAYS and ERROR_RETENTION_DAYS must be 1 or more." )
 		}
+		if ( !WebhookSender::FORMATS.contains( s.alerts.webhookFormat ) ) {
+			issues.append( "MONITOR_ALERT_WEBHOOK_FORMAT is '#s.alerts.webhookFormat#'; it must be json, slack or discord." )
+		}
+		if ( len( s.alerts.webhookUrl ) && !reFindNoCase( "^https?://", s.alerts.webhookUrl ) ) {
+			issues.append( "MONITOR_ALERT_WEBHOOK_URL must start with http:// or https://." )
+		}
 		return issues
 	}
 
@@ -102,6 +114,7 @@ class {
 		var heartbeats = new HeartbeatStore( db )
 		var errors     = new ErrorStore( db, s.ingest.errorSamples )
 		var sessions   = new SessionStore( db, clock )
+		var webhook    = new WebhookSender( s.alerts.webhookUrl, s.alerts.webhookFormat )
 
 		return {
 			settings   : s,
@@ -114,7 +127,9 @@ class {
 			heartbeats : heartbeats,
 			errors     : errors,
 			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec ),
-			retention  : new Retention( heartbeats, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays )
+			retention  : new Retention( heartbeats, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays ),
+			webhook    : webhook,
+			alerts     : new Alerts( db, servers, clock, webhook, s.alerts.publicUrl )
 		}
 	}
 

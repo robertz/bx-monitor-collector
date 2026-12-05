@@ -121,6 +121,9 @@ All settings are environment variables. `.env.example` lists them with comments.
 | `MONITOR_MAX_BODY_BYTES` | `1048576` | Largest request body accepted. Larger is answered `413`. |
 | `MONITOR_SESSION_DAYS` | `30` | How long a dashboard login lasts. |
 | `MONITOR_MAX_LOGIN_ATTEMPTS` | `10` | Login attempts allowed per address in 15 minutes. |
+| `MONITOR_ALERT_WEBHOOK_URL` | empty | Where alerts are POSTed. Empty means no alerts are sent. See [Alerts](#alerts). |
+| `MONITOR_ALERT_WEBHOOK_FORMAT` | `json` | `json`, `slack` or `discord`: the body the webhook expects. |
+| `MONITOR_PUBLIC_URL` | empty | The dashboard's address (`https://monitor.example.com`), for the link in each alert. |
 | `MONITOR_REQUEST_LOG` | `access` | `access` (a line per request), `json`, or `false`. |
 | `MONITOR_ENV` | `production` | `development` puts real error messages in `500` responses. |
 
@@ -241,6 +244,30 @@ Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server
 - **Errors** groups the same error across servers. Filter by server, environment, type, text and time. Opening an error shows each distinct stack trace once, with the times it happened and whatever differed between occurrences. *Copy link* gives an address that opens that error. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
 - **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. *Theme* switches between the system's setting, light and dark.
 
+## Alerts
+
+Set `MONITOR_ALERT_WEBHOOK_URL` and the collector POSTs a message there when:
+
+- a server is **lost** (five heartbeats missed), and when it is back. A server that shut down on purpose says nothing.
+- a **check** stops being `ok`, and when it is `ok` again.
+- an **error** appears that hasn't been seen before, or returns after being resolved: one message per server, naming up to five. Muted errors stay quiet.
+
+It looks once per heartbeat interval. What it has already said is kept in the database, so a restart doesn't repeat it, and a message the webhook didn't accept (anything but a `2xx`, or no answer in 10 seconds) is tried again on the next look. The first time it sees a server or a check it only notes the state; errors already there when alerting arrives are not announced.
+
+`MONITOR_ALERT_WEBHOOK_FORMAT` picks the body:
+
+| Format | Body | For |
+|---|---|---|
+| `json` | `{ "event", "text", "at", "server": { "id", "name", "environment", "host" }, "link", ... }` with `check` or `errors` where they apply | your own receiver, ntfy with a template, n8n, Zapier |
+| `slack` | `{ "text" }` | Slack incoming webhooks, Mattermost, Google Chat |
+| `discord` | `{ "content" }` | Discord webhooks |
+
+`event` is `server.lost`, `server.recovered`, `check.failing`, `check.recovered` or `errors.new`. To see that the webhook is reachable, send it a test message:
+
+```bash
+docker compose exec collector boxlang scripts/test-alert.bxs
+```
+
 ## Not in v1
 
-Alerting and notifications, more than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, and multi-tenancy.
+More than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, and multi-tenancy.

@@ -1,0 +1,28 @@
+/** Stands in for WebhookSender: keeps what it was asked to send, and fails on demand. */
+class {
+
+	property name="sent" type="array";
+	property name="failing" type="boolean";
+
+	function init() {
+		variables.sent    = []
+		variables.failing = false
+		return this
+	}
+
+	void function send( required struct payload ) {
+		if ( variables.failing ) {
+			throw( type = "Alerts.Webhook", message = "the webhook answered 500" )
+		}
+		variables.sent.append( arguments.payload )
+	}
+
+	array function events() {
+		return variables.sent.map( ( p ) => p.event )
+	}
+
+	void function fail( required boolean failing ) {
+		variables.failing = arguments.failing
+	}
+
+}

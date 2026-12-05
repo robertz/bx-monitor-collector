@@ -12,6 +12,9 @@ class {
 
 	static {
 		COUNT_BUCKET_MS = 300000
+		// a resolved error that happens again is open again, and is announced again (Alerts).
+		// AlertedAt goes first: MySQL reads ResolvedAt as already changed in anything after it.
+		REOPEN = "AlertedAt = CASE WHEN ResolvedAt IS NULL THEN AlertedAt ELSE NULL END, ResolvedAt = NULL"
 	}
 
 	function init( required db, required numeric maxSamples ) {
@@ -64,12 +67,12 @@ class {
 		}
 		if ( e.occurredAt >= existing.LastSeenAt ) {
 			variables.db.execute(
-				"UPDATE ErrorGroups SET Count = Count + 1, Type = ?, Message = ?, LastSeenAt = ?, ResolvedAt = NULL WHERE Id = ?",
+				"UPDATE ErrorGroups SET Count = Count + 1, Type = ?, Message = ?, LastSeenAt = ?, #static.REOPEN# WHERE Id = ?",
 				[ e.type, e.message, e.occurredAt, existing.Id ]
 			)
 		} else {
 			variables.db.execute(
-				"UPDATE ErrorGroups SET Count = Count + 1, FirstSeenAt = ?, ResolvedAt = NULL WHERE Id = ?",
+				"UPDATE ErrorGroups SET Count = Count + 1, FirstSeenAt = ?, #static.REOPEN# WHERE Id = ?",
 				[ min( e.occurredAt, existing.FirstSeenAt ), existing.Id ]
 			)
 		}

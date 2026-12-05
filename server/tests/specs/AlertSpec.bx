@@ -1,0 +1,151 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingSender;
+import services.Alerts;
+import services.WebhookSender;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		// agents heartbeat every 30 s: lost is more than 150 s of silence
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Alerts", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.sender = new RecordingSender()
+				variables.alerts = new Alerts( variables.svc.db, variables.svc.servers, variables.svc.clock, variables.sender, "https://monitor.example/" )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+			} )
+
+			var beat = ( string checkStatus = "ok", array errors = [] ) => {
+				var body = TestSupport::heartbeat( errors = errors )
+				body.checks[ 1 ].status = checkStatus
+				body.checks[ 1 ].detail = checkStatus == "ok" ? "" : "Connection refused"
+				body.status             = checkStatus
+				TestSupport::ingest( variables.app, "/heartbeat", body )
+			}
+
+			it( "says nothing about a server the first time it sees it", () => {
+				expect( variables.alerts.check() ).toBeEmpty()
+				variables.svc.clock.advance( 20000 )
+				expect( variables.alerts.check() ).toBeEmpty()
+			} )
+
+			it( "says once that a server is lost, and once that it is back", () => {
+				variables.alerts.check()
+				variables.svc.clock.advance( 100000 )
+				expect( variables.alerts.check() ).toBeEmpty( "stale isn't news" )
+				variables.svc.clock.advance( 60000 )
+				var sent = variables.alerts.check()
+				expect( sent.len() ).toBe( 1 )
+				expect( sent[ 1 ].event ).toBe( "server.lost" )
+				expect( sent[ 1 ].server.name ).toBe( "feedhouse-prod" )
+				expect( sent[ 1 ].text ).toInclude( "feedhouse-prod (production) is lost: no heartbeat since 2026-12-03T20:00:00Z" )
+				expect( sent[ 1 ].link ).toBe( "https://monitor.example/servers/" & sent[ 1 ].server.id )
+				variables.svc.clock.advance( 60000 )
+				expect( variables.alerts.check() ).toBeEmpty()
+
+				beat()
+				expect( variables.alerts.check().map( ( p ) => p.event ) ).toBe( [ "server.recovered" ] )
+				expect( variables.alerts.check() ).toBeEmpty()
+			} )
+
+			it( "says nothing when a server shuts down on purpose or starts again", () => {
+				variables.alerts.check()
+				TestSupport::ingest( variables.app, "/deregister", { protocolVersion: 1, agentId: TestSupport::AGENT_ID, reason: "shutdown" } )
+				variables.svc.clock.advance( 600000 )
+				expect( variables.alerts.check() ).toBeEmpty()
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				beat()
+				expect( variables.alerts.check() ).toBeEmpty()
+			} )
+
+			it( "tries again when the webhook didn't take a message", () => {
+				variables.alerts.check()
+				variables.svc.clock.advance( 200000 )
+				variables.sender.fail( true )
+				expect( variables.alerts.check() ).toBeEmpty()
+				variables.sender.fail( false )
+				expect( variables.alerts.check().map( ( p ) => p.event ) ).toBe( [ "server.lost" ] )
+			} )
+
+			it( "says when a check starts failing and when it is ok again", () => {
+				variables.alerts.check()
+				beat( "down" )
+				var sent = variables.alerts.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "check.failing" ] )
+				expect( sent[ 1 ].text ).toInclude( "check datasource:main is down: Connection refused" )
+				expect( sent[ 1 ].check.status ).toBe( "down" )
+				beat( "degraded" )
+				expect( variables.alerts.check() ).toBeEmpty( "still failing" )
+				beat()
+				expect( variables.alerts.check().map( ( p ) => p.event ) ).toBe( [ "check.recovered" ] )
+			} )
+
+			it( "announces a new error once, and again if it returns after being resolved", () => {
+				variables.alerts.check()
+				beat( errors = [ TestSupport::error(), TestSupport::error(), TestSupport::error( fingerprint = "b".repeat( 40 ), message = "Timed out" ) ] )
+				var sent = variables.alerts.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "errors.new" ] )
+				expect( sent[ 1 ].errors.len() ).toBe( 2 )
+				expect( sent[ 1 ].text ).toInclude( "feedhouse-prod (production): 2 new errors" )
+				expect( sent[ 1 ].text ).toInclude( "- database: Connection refused" )
+				expect( sent[ 1 ].link ).toInclude( "/errors?server=" )
+
+				beat( errors = [ TestSupport::error() ] )
+				expect( variables.alerts.check() ).toBeEmpty( "an error already announced" )
+
+				var ids = sent[ 1 ].errors.map( ( e ) => e.id )
+				variables.svc.errors.setState( ids, "resolve", variables.svc.clock.now() )
+				beat( errors = [ TestSupport::error() ] )
+				var again = variables.alerts.check()
+				expect( again.len() ).toBe( 1 )
+				expect( again[ 1 ].errors.len() ).toBe( 1 )
+				expect( again[ 1 ].errors[ 1 ].message ).toBe( "Connection refused" )
+			} )
+
+			it( "keeps a muted error to itself and lists at most five", () => {
+				variables.alerts.check()
+				beat( errors = [ TestSupport::error() ] )
+				var id = variables.svc.db.row( "SELECT Id FROM ErrorGroups" ).Id
+				variables.svc.errors.setState( [ id ], "mute", variables.svc.clock.now() )
+				expect( variables.alerts.check() ).toBeEmpty()
+
+				var many = []
+				for ( var i = 1; i <= 7; i++ ) {
+					many.append( TestSupport::error( fingerprint = "c".repeat( 39 ) & i, message = "Failure #i#" ) )
+				}
+				beat( errors = many )
+				var sent = variables.alerts.check()
+				expect( sent[ 1 ].errors.len() ).toBe( 7 )
+				expect( sent[ 1 ].text ).toInclude( "and 2 more" )
+				expect( variables.alerts.check() ).toBeEmpty()
+			} )
+
+			it( "forgets a server that was removed", () => {
+				variables.alerts.check()
+				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates" ).len() ).toBe( 2 )
+				variables.svc.db.execute( "DELETE FROM Servers" )
+				variables.alerts.check()
+				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates" ) ).toBeEmpty()
+			} )
+
+			it( "shapes the webhook body for the receiver", () => {
+				var payload = { event: "server.lost", text: "feedhouse-prod is lost", server: { name: "feedhouse-prod" } }
+				expect( new WebhookSender( "https://hooks.example/x", "slack" ).bodyFor( payload ) ).toBe( { text: "feedhouse-prod is lost" } )
+				expect( new WebhookSender( "https://hooks.example/x", "discord" ).bodyFor( payload ) ).toBe( { content: "feedhouse-prod is lost" } )
+				expect( new WebhookSender( "https://hooks.example/x" ).bodyFor( payload ) ).toBe( payload )
+				expect( new WebhookSender().enabled() ).toBeFalse()
+				new WebhookSender().send( payload )
+			} )
+
+		} )
+	}
+
+}

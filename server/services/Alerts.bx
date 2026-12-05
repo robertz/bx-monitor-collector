@@ -1,0 +1,209 @@
+import services.Status;
+import services.Values;
+
+/**
+ * Tells the outside world when something changes: a server is lost or back, a
+ * check starts or stops failing, an error appears that hasn't been seen before
+ * (or returns after being resolved). check() runs on a schedule and compares
+ * what is true now with what AlertStates says was last announced.
+ *
+ * The first time a server or check is seen nothing is sent: that is the
+ * baseline. A change is remembered only once its message has gone out, so one
+ * that couldn't be delivered is tried again on the next run. With no webhook
+ * the sender accepts everything, and the baseline stays current for the day
+ * one is set.
+ */
+class {
+
+	property name="db";
+	property name="servers";
+	property name="clock";
+	property name="sender";
+	property name="publicUrl" type="string";
+
+	static {
+		// errors named in one message; the rest are counted
+		MAX_LISTED = 5
+		// error groups announced in one run
+		MAX_GROUPS = 500
+	}
+
+	function init( required db, required servers, required clock, required sender, string publicUrl = "" ) {
+		variables.db        = arguments.db
+		variables.servers   = arguments.servers
+		variables.clock     = arguments.clock
+		variables.sender    = arguments.sender
+		variables.publicUrl = reReplace( arguments.publicUrl, "/+$", "" )
+		return this
+	}
+
+	/** The events sent by this run. */
+	array function check() {
+		var now   = variables.clock.now()
+		var sent  = []
+		var known = {}
+		for ( var remembered in variables.db.rows( "SELECT AlertKey, State FROM AlertStates" ) ) {
+			known[ remembered.AlertKey ] = remembered.State
+		}
+		var seen = {}
+		for ( var row in variables.servers.watchList() ) {
+			var state = Status::compute( row, now )
+			watchServer( row, state, now, known, seen, sent )
+			watchChecks( row, state, now, known, seen, sent )
+		}
+		for ( var key in known ) {
+			if ( !seen.keyExists( key ) ) {
+				variables.db.execute( "DELETE FROM AlertStates WHERE AlertKey = ?", [ key ] )
+			}
+		}
+		announceErrors( now, sent )
+		return sent
+	}
+
+	private void function watchServer( required struct row, required string state, required numeric now, required struct known, required struct seen, required array sent ) {
+		var key = "server:" & arguments.row.Id
+		arguments.seen[ key ] = true
+		// stale is on the way to lost or back to online: nothing to say yet
+		if ( arguments.state == "stale" ) {
+			return
+		}
+		var condition = arguments.state == "online" ? "ok" : arguments.state
+		var before    = arguments.known[ key ] ?: ""
+		if ( before == condition ) {
+			return
+		}
+		var who     = label( arguments.row )
+		var message = ""
+		var event   = ""
+		if ( condition == "lost" && len( before ) ) {
+			event   = "server.lost"
+			message = "#who# is lost: no heartbeat since #iso( lastContact( arguments.row ) )#."
+		} else if ( condition == "ok" && before == "lost" ) {
+			event   = "server.recovered"
+			message = "#who# is back online."
+		}
+		if ( !len( event ) || deliver( event, arguments.row, message, {}, arguments.now, arguments.sent ) ) {
+			remember( key, condition, arguments.now )
+		}
+	}
+
+	private void function watchChecks( required struct row, required string state, required numeric now, required struct known, required struct seen, required array sent ) {
+		var prefix = "check:" & arguments.row.Id & ":"
+		// only an online server's checks are news; the others keep what was last said
+		if ( arguments.state != "online" ) {
+			for ( var key in arguments.known ) {
+				if ( left( key, len( prefix ) ) == prefix ) {
+					arguments.seen[ key ] = true
+				}
+			}
+			return
+		}
+		for ( var check in Values::json( arguments.row.Checks ?: "", [] ) ) {
+			if ( !isStruct( check ) || !len( check.name ?: "" ) ) {
+				continue
+			}
+			var key = prefix & left( check.name, 120 )
+			arguments.seen[ key ] = true
+			var reported  = lcase( check.status ?: "ok" )
+			var condition = reported == "ok" ? "ok" : "failing"
+			var before    = arguments.known[ key ] ?: ""
+			if ( before == condition ) {
+				continue
+			}
+			var who     = label( arguments.row )
+			var event   = ""
+			var message = ""
+			if ( condition == "failing" && before == "ok" ) {
+				event   = "check.failing"
+				message = "#who#: check #check.name# is #reported#" & ( len( check.detail ?: "" ) ? ": #left( check.detail, 300 )#" : "." )
+			} else if ( condition == "ok" && before == "failing" ) {
+				event   = "check.recovered"
+				message = "#who#: check #check.name# is ok again."
+			}
+			var extra = { check: { name: check.name, status: reported, detail: check.detail ?: "" } }
+			if ( !len( event ) || deliver( event, arguments.row, message, extra, arguments.now, arguments.sent ) ) {
+				remember( key, condition, arguments.now )
+			}
+		}
+	}
+
+	/** One message per server for its error groups not announced yet; muted ones wait until they're unmuted. */
+	private void function announceErrors( required numeric now, required array sent ) {
+		var fresh = variables.db.rows(
+			"SELECT g.Id, g.ServerId, g.Type, g.Message, s.Name, s.Environment, s.Host
+			FROM ErrorGroups g JOIN Servers s ON s.Id = g.ServerId
+			WHERE g.AlertedAt IS NULL AND g.MutedAt IS NULL
+			ORDER BY g.ServerId, g.FirstSeenAt
+			LIMIT #static.MAX_GROUPS#"
+		)
+		var byServer = [ : ]
+		for ( var group in fresh ) {
+			if ( !byServer.keyExists( group.ServerId ) ) {
+				byServer[ group.ServerId ] = []
+			}
+			byServer[ group.ServerId ].append( group )
+		}
+		for ( var serverId in byServer ) {
+			var groups = byServer[ serverId ]
+			var first  = groups[ 1 ]
+			var row    = { Id: serverId, Name: first.Name, Environment: first.Environment, Host: first.Host }
+			var lines  = [ "#label( row )#: #groups.len()# new error#groups.len() == 1 ? '' : 's'#" ]
+			for ( var i = 1; i <= min( groups.len(), static.MAX_LISTED ); i++ ) {
+				lines.append( "- " & ( len( groups[ i ].Type ) ? groups[ i ].Type & ": " : "" ) & left( groups[ i ].Message, 200 ) )
+			}
+			if ( groups.len() > static.MAX_LISTED ) {
+				lines.append( "and #groups.len() - static.MAX_LISTED# more" )
+			}
+			var extra = { errors: groups.map( ( g ) => { return { id: g.Id, type: g.Type, message: g.Message } } ) }
+			if ( deliver( "errors.new", row, lines.toList( char( 10 ) ), extra, arguments.now, arguments.sent, "/errors?server=#serverId#" ) ) {
+				var ids = groups.map( ( g ) => g.Id )
+				variables.db.execute(
+					"UPDATE ErrorGroups SET AlertedAt = ? WHERE Id IN ( #ids.map( ( id ) => '?' ).toList( ', ' )# )",
+					[ arguments.now ].append( ids, true )
+				)
+			}
+		}
+	}
+
+	private boolean function deliver( required string event, required struct row, required string message, required struct extra, required numeric now, required array sent, string path = "" ) {
+		var link    = len( variables.publicUrl ) ? variables.publicUrl & ( len( arguments.path ) ? arguments.path : "/servers/" & arguments.row.Id ) : ""
+		var payload = {
+			event  : arguments.event,
+			text   : arguments.message & ( len( link ) ? char( 10 ) & link : "" ),
+			at     : iso( arguments.now ),
+			server : { id: arguments.row.Id, name: arguments.row.Name, environment: arguments.row.Environment, host: arguments.row.Host }
+		}
+		if ( len( link ) ) {
+			payload.link = link
+		}
+		payload.append( arguments.extra )
+		try {
+			variables.sender.send( payload )
+		} catch ( any e ) {
+			println( "[alerts] #arguments.event# for #arguments.row.Name# wasn't delivered and will be tried again: #e.message#" )
+			return false
+		}
+		arguments.sent.append( payload )
+		return true
+	}
+
+	private void function remember( required string key, required string state, required numeric now ) {
+		var updated = variables.db.execute( "UPDATE AlertStates SET State = ?, ChangedAt = ? WHERE AlertKey = ?", [ arguments.state, arguments.now, arguments.key ] )
+		if ( updated.recordCount == 0 ) {
+			variables.db.execute( "INSERT INTO AlertStates ( AlertKey, State, ChangedAt ) VALUES ( ?, ?, ? )", [ arguments.key, arguments.state, arguments.now ] )
+		}
+	}
+
+	private string function label( required struct row ) {
+		return arguments.row.Name & ( len( arguments.row.Environment ) ? " (#arguments.row.Environment#)" : "" )
+	}
+
+	private numeric function lastContact( required struct row ) {
+		return max( len( arguments.row.LastHeartbeatAt ?: "" ) ? arguments.row.LastHeartbeatAt : 0, arguments.row.RegisteredAt )
+	}
+
+	private string function iso( required numeric epochMs ) {
+		return createObject( "java", "java.time.Instant" ).ofEpochMilli( javacast( "long", arguments.epochMs ) ).toString()
+	}
+
+}

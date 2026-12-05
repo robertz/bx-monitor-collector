@@ -1,0 +1,63 @@
+/**
+ * POSTs an alert to the webhook as JSON. `format` shapes the body for the
+ * receiver: "json" is everything Alerts knows (event, text, server, ...),
+ * "slack" is { text } and "discord" is { content }, which is all those accept.
+ * With no URL nothing is sent and send() succeeds. Anything but a 2xx throws.
+ */
+class {
+
+	property name="webhookUrl" type="string";
+	property name="format" type="string";
+
+	static {
+		FORMATS    = [ "json", "slack", "discord" ]
+		TIMEOUT_MS = 10000
+	}
+
+	function init( string webhookUrl = "", string format = "json" ) {
+		variables.webhookUrl = trim( arguments.webhookUrl )
+		variables.format     = lcase( arguments.format )
+		return this
+	}
+
+	boolean function enabled() {
+		return len( variables.webhookUrl ) > 0
+	}
+
+	struct function bodyFor( required struct payload ) {
+		if ( variables.format == "slack" ) {
+			return { text: arguments.payload.text }
+		}
+		if ( variables.format == "discord" ) {
+			return { content: left( arguments.payload.text, 2000 ) }
+		}
+		return arguments.payload
+	}
+
+	void function send( required struct payload ) {
+		if ( !enabled() ) {
+			return
+		}
+		var Duration = createObject( "java", "java.time.Duration" )
+		var client   = createObject( "java", "java.net.http.HttpClient" ).newBuilder().connectTimeout( Duration.ofMillis( static.TIMEOUT_MS ) ).build()
+		var message  = createObject( "java", "java.net.http.HttpRequest" )
+			.newBuilder( createObject( "java", "java.net.URI" ).create( variables.webhookUrl ) )
+			.timeout( Duration.ofMillis( static.TIMEOUT_MS ) )
+			.header( "Content-Type", "application/json" )
+			.header( "User-Agent", "bx-monitor-collector" )
+			.POST( createObject( "java", "java.net.http.HttpRequest$BodyPublishers" ).ofString( jsonSerialize( bodyFor( arguments.payload ) ) ) )
+			.build()
+		var answer = ""
+		try {
+			answer = client.send( message, createObject( "java", "java.net.http.HttpResponse$BodyHandlers" ).discarding() )
+		} catch ( any e ) {
+			// the interop error says only that send() failed; its cause says why (refused, timed out, unknown host)
+			var cause = e.cause ?: ""
+			throw( type = "Alerts.Webhook", message = "the webhook couldn't be reached (#isSimpleValue( cause ) ? e.message : cause.toString()#)" )
+		}
+		if ( answer.statusCode() < 200 || answer.statusCode() > 299 ) {
+			throw( type = "Alerts.Webhook", message = "the webhook answered #answer.statusCode()#" )
+		}
+	}
+
+}

@@ -33,6 +33,11 @@ class {
 		)
 	}
 
+	/** Every server with its latest checks: what the alert job looks at. */
+	array function watchList() {
+		return variables.db.rows( "SELECT s.*, h.Checks FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId ORDER BY s.Name, s.Id" )
+	}
+
 	/**
 	 * Registers an agent: a new row the first time, the same row brought up to
 	 * date after that. Either way it is no longer stopped. Returns the row's Id.
