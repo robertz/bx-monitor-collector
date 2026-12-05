@@ -106,6 +106,9 @@ export default function ServersPage() {
 
   const environments = [...new Set(all.map((s) => s.environment).filter(Boolean))].sort()
   const tags = [...new Set(all.flatMap((s) => s.tags))].sort()
+  // counted over every server, not just those shown: a filter shouldn't make a card lose its host
+  const named = new Map<string, number>()
+  for (const s of all) named.set(s.name, (named.get(s.name) ?? 0) + 1)
   const needle = search.trim().toLowerCase()
   const shown = all
     .filter(
@@ -221,7 +224,7 @@ export default function ServersPage() {
         <ul className="grid">
           {shown.map((server) => (
             <li key={server.id}>
-              <ServerCard server={server} now={now} />
+              <ServerCard server={server} now={now} showHost={(named.get(server.name) ?? 0) > 1} />
             </li>
           ))}
         </ul>
@@ -269,7 +272,7 @@ function Absence({ server, now }: { server: Server; now: number }) {
   return <>down {duration((now - server.lastSeenAt) / 1000)}</>
 }
 
-function ServerCard({ server, now }: { server: Server; now: number }) {
+function ServerCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
   const talking = isTalking(server)
   const uptime = uptimeOf(server, now)
   const requests = hours(server.recent?.requests)
@@ -283,7 +286,7 @@ function ServerCard({ server, now }: { server: Server; now: number }) {
         </h2>
         <StatusPill state={server.state} reported={server.reportedStatus} />
       </div>
-      {server.host && <p className="card-host">{server.host}</p>}
+      {showHost && server.host && <p className="card-host">{server.host}</p>}
       <div className="tags">
         {server.environment && <span className="tag tag-env">{server.environment}</span>}
         {server.tags.map((name) => (
