@@ -1,0 +1,28 @@
+/** Stands in for the emitter res.sse() hands over: keeps what was sent, and closes when told to. */
+class {
+
+	function init() {
+		variables.events = createObject( "java", "java.util.concurrent.CopyOnWriteArrayList" ).init()
+		variables.closed = false
+		return this
+	}
+
+	function send( data, event = "", id = "" ) {
+		variables.events.add( arguments.event & ":" & arguments.data )
+		return this
+	}
+
+	function close() {
+		variables.closed = true
+		return this
+	}
+
+	function isClosed() {
+		return variables.closed
+	}
+
+	array function sent() {
+		return arrayNew( 1 ).append( variables.events.toArray(), true )
+	}
+
+}

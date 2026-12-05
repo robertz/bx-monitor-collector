@@ -51,6 +51,21 @@ app.schedule( max( 10, settings.ingest.heartbeatIntervalSec ) * 1000, () => {
 	}
 }, { name: "alerts" } )
 
+// stale and lost come from time passing, so nothing reports them: look, while a dashboard is open to tell
+app.schedule( 10000, () => {
+	try {
+		if ( svc.changes.listeners() > 0 ) {
+			svc.changes.statusesAre( svc.servers.statusDigest( svc.clock.now() ) )
+		}
+	} catch ( any e ) {
+	}
+}, { name: "status-watch" } )
+
+// an open stream is a request that never finishes: end them, or stopping waits out its whole timeout for them
+createObject( "java", "java.lang.Runtime" ).getRuntime().addShutdownHook(
+	createObject( "java", "java.lang.Thread" ).init( () => svc.changes.close() )
+)
+
 app.listen( settings.server.port, ( port ) => {
 	println( "bx-monitor-collector listening on http://localhost:#port# (#settings.database.driver# at schema #svc.migrator.currentVersion()#, #settings.ingest.apiKeys.len()# API key#settings.ingest.apiKeys.len() == 1 ? '' : 's'#, alerts #svc.webhook.enabled() ? 'to the webhook' : 'off: no MONITOR_ALERT_WEBHOOK_URL'#)" )
 } )

@@ -33,6 +33,14 @@ class {
 		)
 	}
 
+	/** Every server's status in one string: a different string means some server's status changed. */
+	string function statusDigest( required numeric now ) {
+		var at = arguments.now
+		return variables.db.rows( "SELECT Id, RegisteredAt, LastHeartbeatAt, StoppedAt, HeartbeatIntervalSec FROM Servers ORDER BY Id" )
+			.map( ( row ) => row.Id & "=" & Status::compute( row, at ) )
+			.toList( ";" )
+	}
+
 	/** Every server with its latest checks: what the alert job looks at. */
 	array function watchList() {
 		return variables.db.rows( "SELECT s.*, h.Checks FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId ORDER BY s.Name, s.Id" )

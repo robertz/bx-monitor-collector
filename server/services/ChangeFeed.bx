@@ -1,0 +1,99 @@
+/**
+ * Tells open dashboards that something they show has changed, so they fetch
+ * it now instead of at their next poll. It carries no data: a nudge names a
+ * topic and the page asks the ordinary API for the rest.
+ *
+ * Writers only bump a counter. Each stream looks at the counters once a tick,
+ * so a burst of heartbeats is one nudge and nothing written by an agent's
+ * request waits on a browser.
+ */
+class {
+
+	static {
+		TOPICS = [ "servers", "errors", "keys" ]
+	}
+
+	/**
+	 * A stream ends itself after maxMs and the browser reconnects, which puts
+	 * the login check in front of it again: a session that has ended stops
+	 * hearing within that long.
+	 */
+	function init( numeric tickMs = 2000, numeric pingMs = 20000, numeric maxMs = 300000 ) {
+		variables.tickMs    = arguments.tickMs
+		variables.pingMs    = arguments.pingMs
+		variables.maxMs     = arguments.maxMs
+		variables.open      = true
+		variables.streams = createObject( "java", "java.util.concurrent.atomic.AtomicInteger" ).init( 0 )
+		variables.statuses  = createObject( "java", "java.util.concurrent.atomic.AtomicReference" ).init( "" )
+		variables.counters  = {}
+		for ( var topic in static.TOPICS ) {
+			variables.counters[ topic ] = createObject( "java", "java.util.concurrent.atomic.AtomicLong" ).init( 0 )
+		}
+		return this
+	}
+
+	/** One or more topics, as a list: "servers,errors". */
+	void function changed( required string topics ) {
+		for ( var topic in listToArray( arguments.topics ) ) {
+			variables.counters[ trim( topic ) ].incrementAndGet()
+		}
+	}
+
+	/**
+	 * A server turns stale or lost by time passing, which no request reports:
+	 * whoever watches the clock hands in what every server's status is, and a
+	 * difference from last time is a change to "servers".
+	 */
+	void function statusesAre( required string digest ) {
+		var before = variables.statuses.getAndSet( arguments.digest )
+		if ( len( before ) && compare( before, arguments.digest ) != 0 ) {
+			changed( "servers" )
+		}
+	}
+
+	numeric function listeners() {
+		return variables.streams.get()
+	}
+
+	struct function versions() {
+		var current = {}
+		for ( var topic in static.TOPICS ) {
+			current[ topic ] = variables.counters[ topic ].get()
+		}
+		return current
+	}
+
+	/** Runs for as long as the stream is open: call it from res.sse(). */
+	void function stream( required emitter ) {
+		var seen     = versions()
+		var started  = getTickCount()
+		var lastSent = started
+		variables.streams.incrementAndGet()
+		try {
+			// something at once, so the browser has the response and knows the stream is up
+			arguments.emitter.send( "1", "ping" )
+			while ( variables.open && !arguments.emitter.isClosed() && getTickCount() - started < variables.maxMs ) {
+				sleep( variables.tickMs )
+				var current = versions()
+				var topics  = static.TOPICS.filter( ( topic ) => current[ topic ] != seen[ topic ] )
+				seen = current
+				if ( topics.len() ) {
+					arguments.emitter.send( topics.toList(), "change" )
+					lastSent = getTickCount()
+				} else if ( getTickCount() - lastSent >= variables.pingMs ) {
+					// an event, not a comment: the page counts on hearing one to know the stream is alive
+					arguments.emitter.send( "1", "ping" )
+					lastSent = getTickCount()
+				}
+			}
+		} finally {
+			variables.streams.decrementAndGet()
+		}
+	}
+
+	/** Ends every stream at its next tick. */
+	void function close() {
+		variables.open = false
+	}
+
+}

@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { logout, setUnauthorizedHandler } from './api/client'
 import { sessionKey, useServers, useSession } from './api/hooks'
+import { useLiveUpdates } from './api/live'
 import Freshness from './components/Freshness'
 import { useTabStatus } from './lib/tabStatus'
 import { useTheme } from './lib/theme'
@@ -17,6 +18,7 @@ export default function App() {
   const queryClient = useQueryClient()
   const session = useSession()
   const [theme, nextTheme] = useTheme()
+  useLiveUpdates(session.data?.authenticated === true)
 
   useEffect(() => {
     // a 401 from anywhere: the session ended, so show the login screen

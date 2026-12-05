@@ -99,6 +99,12 @@ class {
 		var clock      = arguments.svc.clock
 		var keys       = arguments.svc.keys
 		var envKeys    = arguments.svc.settings.ingest.apiKeys.len()
+		var changes    = arguments.svc.changes
+
+		/** Nudges, not data: "change" events naming what to fetch again (services/ChangeFeed.bx). */
+		arguments.router.get( "/stream", ( req, res ) => {
+			res.sse( ( emitter ) => changes.stream( emitter ) )
+		} )
 
 		arguments.router.get( "/servers", ( req, res ) => {
 			var now    = clock.now()
@@ -146,6 +152,7 @@ class {
 			if ( !servers.remove( req.params.id ) ) {
 				ApiError::notFound( "No such server" )
 			}
+			changes.changed( "servers,errors,keys" )
 			res.status( 204 ).end()
 		} )
 
@@ -191,6 +198,7 @@ class {
 				ApiError::badRequest( "ids must be between 1 and 500 error group ids" )
 			}
 			errors.setState( ids, action, clock.now() )
+			changes.changed( "errors,servers" )
 			res.status( 204 ).end()
 		} )
 
@@ -205,13 +213,16 @@ class {
 			if ( !len( name ) ) {
 				ApiError::badRequest( "A site needs a name" )
 			}
-			res.status( 201 ).json( keys.create( name ) )
+			var made = keys.create( name )
+			changes.changed( "keys" )
+			res.status( 201 ).json( made )
 		} )
 
 		arguments.router.post( "/keys/:id/revoke", ( req, res ) => {
 			if ( !keys.revoke( req.params.id ) ) {
 				ApiError::notFound( "No such key, or it is already revoked" )
 			}
+			changes.changed( "keys" )
 			res.status( 204 ).end()
 		} )
 
@@ -225,6 +236,7 @@ class {
 				ApiError::conflict( "Revoke the key before removing it" )
 			}
 			keys.remove( req.params.id )
+			changes.changed( "keys" )
 			res.status( 204 ).end()
 		} )
 

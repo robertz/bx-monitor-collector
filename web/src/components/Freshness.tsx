@@ -1,8 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { useLive } from '../api/live'
 import { ago } from '../lib/format'
 
-/** A poll is every 10 seconds: past two of them with nothing new, what's on screen is old. */
+/** Without the stream a poll is every 10 seconds: past two of them with nothing new, what's on screen is old. */
 const LATE_MS = 25_000
 
 interface Reading {
@@ -15,6 +16,7 @@ interface Reading {
 export default function Freshness() {
   const queryClient = useQueryClient()
   const [reading, setReading] = useState<Reading | undefined>(undefined)
+  const live = useLive()
 
   useEffect(() => {
     function read() {
@@ -42,9 +44,14 @@ export default function Freshness() {
 
   if (!reading || reading.updatedAt === 0) return null
   const age = reading.at - reading.updatedAt
-  const late = reading.failing || age > LATE_MS
+  // with the stream up, nothing new means nothing changed: only a failed fetch is trouble
+  const late = reading.failing || (!live && age > LATE_MS)
   return (
-    <span className={`freshness${late ? ' freshness-late' : ''}`} role="status">
+    <span
+      className={`freshness${late ? ' freshness-late' : ''}`}
+      role="status"
+      title={live ? 'Live: the collector says when something changes' : 'Checking every 10 seconds'}
+    >
       <span className="freshness-dot" aria-hidden="true" />
       {late ? `Not updating: last data ${ago(age)}` : `Updated ${ago(age)}`}
     </span>

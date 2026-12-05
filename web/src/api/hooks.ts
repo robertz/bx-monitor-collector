@@ -1,9 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchSession, request } from './client'
+import { usePollMs } from './live'
 import type { CreatedKey, ErrorAction, ErrorFilters, ErrorGroupDetail, ErrorList, KeyList, RangeName, ServerDetail, ServerList } from './types'
-
-/** The dashboard polls: no websockets in v1. */
-const POLL_MS = 10_000
 
 export const sessionKey = ['session'] as const
 
@@ -12,15 +10,17 @@ export function useSession() {
 }
 
 export function useServers() {
-  return useQuery({ queryKey: ['servers', 'list'], queryFn: () => request<ServerList>('/api/ui/servers'), refetchInterval: POLL_MS })
+  const pollMs = usePollMs()
+  return useQuery({ queryKey: ['servers', 'list'], queryFn: () => request<ServerList>('/api/ui/servers'), refetchInterval: pollMs })
 }
 
 /** `range` undefined lets the collector pick the shortest one that holds the data. */
 export function useServer(id: string, range: RangeName | undefined) {
+  const pollMs = usePollMs()
   return useQuery({
     queryKey: ['servers', 'one', id, range ?? 'auto'],
     queryFn: () => request<ServerDetail>(`/api/ui/servers/${encodeURIComponent(id)}${range ? `?range=${range}` : ''}`),
-    refetchInterval: POLL_MS,
+    refetchInterval: pollMs,
     placeholderData: keepPreviousData,
   })
 }
@@ -38,19 +38,21 @@ export function useErrorGroups(filters: ErrorFilters) {
   for (const [key, value] of Object.entries(filters)) {
     if (value) query.set(key, value)
   }
+  const pollMs = usePollMs()
   return useQuery({
     queryKey: ['errors', 'list', filters],
     queryFn: () => request<ErrorList>(`/api/ui/errors?${query}`),
-    refetchInterval: POLL_MS,
+    refetchInterval: pollMs,
     placeholderData: keepPreviousData,
   })
 }
 
 export function useErrorGroup(id: string) {
+  const pollMs = usePollMs()
   return useQuery({
     queryKey: ['errors', 'one', id],
     queryFn: () => request<ErrorGroupDetail>(`/api/ui/errors/${encodeURIComponent(id)}`),
-    refetchInterval: POLL_MS,
+    refetchInterval: pollMs,
   })
 }
 
@@ -63,7 +65,8 @@ export function useSetErrorState() {
 }
 
 export function useKeys() {
-  return useQuery({ queryKey: ['keys'], queryFn: () => request<KeyList>('/api/ui/keys'), refetchInterval: POLL_MS })
+  const pollMs = usePollMs()
+  return useQuery({ queryKey: ['keys'], queryFn: () => request<KeyList>('/api/ui/keys'), refetchInterval: pollMs })
 }
 
 export function useCreateKey() {

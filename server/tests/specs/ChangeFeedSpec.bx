@@ -1,0 +1,147 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingEmitter;
+import services.ChangeFeed;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "The change feed", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.session = TestSupport::login( variables.app )
+			} )
+
+			var ui = ( string method, string path, any body = {} ) => variables.app.inject( {
+				method  : method,
+				url     : "/api/ui" & path,
+				cookies : variables.session.cookies,
+				headers : { "X-CSRF-Token": variables.session.csrfToken },
+				body    : body
+			} )
+
+			// what changed between two readings of the feed's counters
+			var moved = ( struct before ) => {
+				var after = variables.svc.changes.versions()
+				return ChangeFeed::TOPICS.filter( ( topic ) => after[ topic ] != before[ topic ] )
+			}
+
+			// a stream on a thread of its own, ended by closing its emitter
+			var streaming = ( required feed, required emitter ) => {
+				var running = createObject( "java", "java.lang.Thread" ).init( () => feed.stream( emitter ) )
+				running.start()
+				return running
+			}
+
+			it( "says servers changed when an agent registers, beats or leaves", () => {
+				var before = variables.svc.changes.versions()
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				expect( moved( before ) ).toBe( [ "servers", "keys" ] )
+
+				before = variables.svc.changes.versions()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( moved( before ) ).toBe( [ "servers" ] )
+
+				before = variables.svc.changes.versions()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				expect( moved( before ) ).toBe( [ "servers", "errors" ] )
+
+				before = variables.svc.changes.versions()
+				TestSupport::ingest( variables.app, "/deregister", { protocolVersion: 1, agentId: TestSupport::AGENT_ID } )
+				expect( moved( before ) ).toBe( [ "servers" ] )
+			} )
+
+			it( "says nothing changed for a request that was refused", () => {
+				var before = variables.svc.changes.versions()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration(), "wrong-key" )
+				ui( "POST", "/keys", { name: "  " } )
+				expect( moved( before ) ).toBeEmpty()
+			} )
+
+			it( "says what the dashboard itself changed", () => {
+				var before = variables.svc.changes.versions()
+				var made   = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
+				ui( "POST", "/keys/#made.key.id#/revoke" )
+				ui( "DELETE", "/keys/" & made.key.id )
+				expect( moved( before ) ).toBe( [ "keys" ] )
+
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				var group = ui( "GET", "/errors" ).json().groups[ 1 ]
+				before = variables.svc.changes.versions()
+				ui( "POST", "/errors/state", { action: "resolve", ids: [ group.id ] } )
+				expect( moved( before ) ).toBe( [ "servers", "errors" ] )
+
+				before = variables.svc.changes.versions()
+				ui( "DELETE", "/servers/" & ui( "GET", "/servers" ).json().servers[ 1 ].id )
+				expect( moved( before ) ).toBe( [ "servers", "errors", "keys" ] )
+			} )
+
+			it( "says servers changed when a status changes with time, and not on the first look", () => {
+				var feed   = new ChangeFeed()
+				var before = feed.versions().servers
+				feed.statusesAre( "a=online" )
+				feed.statusesAre( "a=online" )
+				expect( feed.versions().servers ).toBe( before )
+				feed.statusesAre( "a=stale" )
+				expect( feed.versions().servers ).toBe( before + 1 )
+			} )
+
+			it( "works every server's status into one string", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				var id = variables.svc.servers.list()[ 1 ].Id
+				expect( variables.svc.servers.statusDigest( TestSupport::T0 ) ).toBe( id & "=online" )
+				expect( variables.svc.servers.statusDigest( TestSupport::T0 + 61000 ) ).toBe( id & "=stale" )
+				expect( variables.svc.servers.statusDigest( TestSupport::T0 + 151000 ) ).toBe( id & "=lost" )
+			} )
+
+			it( "sends one nudge for a burst of changes, and pings while nothing happens", () => {
+				var feed    = new ChangeFeed( tickMs = 50, pingMs = 150, maxMs = 60000 )
+				var emitter = new RecordingEmitter()
+				var running = streaming( feed, emitter )
+				sleep( 120 )
+				expect( feed.listeners() ).toBe( 1 )
+				feed.changed( "servers" )
+				feed.changed( "servers,errors" )
+				feed.changed( "servers" )
+				sleep( 500 )
+				emitter.close()
+				running.join( 2000 )
+
+				var sent = emitter.sent()
+				expect( sent[ 1 ] ).toBe( "ping:1" )
+				expect( sent.filter( ( line ) => line.startsWith( "change:" ) ) ).toBe( [ "change:servers,errors" ] )
+				expect( sent.filter( ( line ) => line == "ping:1" ).len() ).toBeGTE( 2 )
+				expect( feed.listeners() ).toBe( 0 )
+			} )
+
+			it( "ends a stream by itself after its time, and when the feed closes", () => {
+				var short   = new ChangeFeed( tickMs = 20, pingMs = 10000, maxMs = 100 )
+				var first   = streaming( short, new RecordingEmitter() )
+				first.join( 2000 )
+				expect( short.listeners() ).toBe( 0 )
+
+				var feed   = new ChangeFeed( tickMs = 20, pingMs = 10000, maxMs = 60000 )
+				var second = streaming( feed, new RecordingEmitter() )
+				sleep( 80 )
+				expect( feed.listeners() ).toBe( 1 )
+				feed.close()
+				second.join( 2000 )
+				expect( feed.listeners() ).toBe( 0 )
+			} )
+
+			it( "wants a login for the stream", () => {
+				expect( variables.app.inject( "/api/ui/stream" ).statusCode ).toBe( 401 )
+			} )
+
+		} )
+	}
+
+}

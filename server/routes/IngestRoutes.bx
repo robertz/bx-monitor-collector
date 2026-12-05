@@ -10,7 +10,8 @@ class {
 	static void function register( required router, required struct svc ) {
 		var auth   = arguments.svc.auth
 		var ingest = arguments.svc.ingest
-		var keys   = arguments.svc.keys
+		var keys    = arguments.svc.keys
+		var changes = arguments.svc.changes
 
 		// the key is checked before the body is parsed
 		arguments.router.use( ( req, res, next ) => {
@@ -30,16 +31,19 @@ class {
 		arguments.router.post( "/register", ( req, res ) => {
 			var registered = ingest.register( IngestRoutes::payload( req ) )
 			keys.attach( registered.serverId, req.apiKeyId )
+			changes.changed( "servers,keys" )
 			res.json( registered )
 		} )
 
 		arguments.router.post( "/heartbeat", ( req, res ) => {
 			ingest.heartbeat( IngestRoutes::payload( req ) )
+			changes.changed( isArray( req.body.errors ?: "" ) && req.body.errors.len() ? "servers,errors" : "servers" )
 			res.status( 204 ).end()
 		} )
 
 		arguments.router.post( "/deregister", ( req, res ) => {
 			ingest.deregister( IngestRoutes::payload( req ) )
+			changes.changed( "servers" )
 			res.status( 204 ).end()
 		} )
 	}

@@ -158,6 +158,8 @@ location /api/v1/ {
 
 Keep the proxy's body limit at or above `MONITOR_MAX_BODY_BYTES`, or the proxy answers `413` before the collector can.
 
+The dashboard holds one long request open, `/api/ui/stream`, over which the collector says when something changed. It sends a line at least every 20 seconds and ends each stream after 5 minutes, so an ordinary idle timeout (nginx's 60 seconds, Cloudflare's 100) leaves it alone; a proxy that buffers responses should not buffer that path (the collector sends `X-Accel-Buffering: no`, which nginx obeys). If the stream can't get through, the dashboard polls every 10 seconds instead and nothing else changes.
+
 ## Deploying
 
 `production/` holds what one server needs to run the collector from `main` behind a Cloudflare Tunnel, building the image on the server instead of pulling the published one. It uses a MySQL container that is already running on that server, reached over its Docker network (`docker-mysql_default` unless `.env` sets `MYSQL_NETWORK`). Set it up once:
@@ -246,7 +248,7 @@ Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server
 - **A server's page** draws heap, non-heap, p95, requests, errors, request error rate, CPU and threads over the last 1, 6 or 24 hours (it opens on the shortest range that holds the data); point at a chart to read a value and its time. It shows when each check was not ok, and ranks its routes by requests, errors, error rate or p95. "Remove server" deletes it with its history; a server that is still running registers again on its next heartbeat.
 - **Errors** groups the same error across servers. Filter by server, environment, type, text and time. Opening an error shows each distinct stack trace once, with the times it happened and whatever differed between occurrences. *Copy link* gives an address that opens that error. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
 - **Sites** gives each application an API key of its own. Add a site and its key is shown once, with the `bx-monitor` settings to paste; the list shows which servers report with each key and when it was last used. Revoking a key cuts those servers off at their next heartbeat (they get `401`), and a revoked key can then be removed. Keys from `MONITOR_API_KEYS` keep working beside them and are changed only in the collector's settings.
-- **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. *Theme* switches between the system's setting, light and dark.
+- **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. The page updates within a couple of seconds of a heartbeat, an error or a server changing state; point at the note to see whether it is live or polling. *Theme* switches between the system's setting, light and dark.
 
 ## The collector's own card
 
@@ -282,4 +284,4 @@ docker compose exec collector boxlang scripts/test-alert.bxs
 
 ## Not in v1
 
-More than one user, charts beyond the sparklines, websockets (the dashboard polls every 10 seconds), Prometheus export, and multi-tenancy.
+More than one user, charts beyond the sparklines, more than one collector process behind a load balancer (the change stream only knows what its own process received), Prometheus export, and multi-tenancy.
