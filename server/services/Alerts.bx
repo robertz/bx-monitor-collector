@@ -20,6 +20,7 @@ class {
 	property name="clock";
 	property name="sender";
 	property name="publicUrl" type="string";
+	property name="quietUntil" type="numeric";
 
 	static {
 		// errors named in one message; the rest are counted
@@ -28,12 +29,15 @@ class {
 		MAX_GROUPS = 500
 	}
 
-	function init( required db, required servers, required clock, required sender, string publicUrl = "" ) {
+	function init( required db, required servers, required clock, required sender, string publicUrl = "", numeric startGraceMs = 0 ) {
 		variables.db        = arguments.db
 		variables.servers   = arguments.servers
 		variables.clock     = arguments.clock
 		variables.sender    = arguments.sender
 		variables.publicUrl = reReplace( arguments.publicUrl, "/+$", "" )
+		// After the collector has been down every server looks lost until its agent
+		// gets through again, and an agent backs off for up to five minutes.
+		variables.quietUntil = arguments.clock.now() + arguments.startGraceMs
 		return this
 	}
 
@@ -65,6 +69,9 @@ class {
 		arguments.seen[ key ] = true
 		// stale is on the way to lost or back to online: nothing to say yet
 		if ( arguments.state == "stale" ) {
+			return
+		}
+		if ( arguments.state == "lost" && arguments.now < variables.quietUntil ) {
 			return
 		}
 		var condition = arguments.state == "online" ? "ok" : arguments.state

@@ -129,7 +129,7 @@ class {
 			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec ),
 			retention  : new Retention( heartbeats, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays ),
 			webhook    : webhook,
-			alerts     : new Alerts( db, servers, clock, webhook, s.alerts.publicUrl )
+			alerts     : new Alerts( db, servers, clock, webhook, s.alerts.publicUrl, ( 300 + s.ingest.heartbeatIntervalSec ) * 1000 )
 		}
 	}
 

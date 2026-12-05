@@ -29,10 +29,10 @@ RUN rm -rf /app/* /app/.[!.]*
 # Each at a version, so a rebuild never changes one underneath: without one,
 # install-bx-module takes whatever ForgeBox has that day. Both database
 # drivers are installed; MONITOR_DB_DRIVER picks one at start.
-ARG BOXLANG_MODULES=boxlang-express@0.2.32,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8
+ARG BOXLANG_MODULES=boxlang-express@0.2.32,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8,bx-monitor@0.1.1
 RUN install-bx-module "$BOXLANG_MODULES" --local
 
-COPY server/server.bxs ./
+COPY server/server.bxs server/start.sh server/.boxlang.json ./
 COPY server/services/ services/
 COPY server/routes/ routes/
 COPY server/migrations/ migrations/
@@ -67,7 +67,8 @@ ENV BOXLANG_OPTS="-XX:TieredStopAtLevel=4"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
 	CMD curl -fsS "http://localhost:${PORT}/health" || exit 1
 
-CMD ["boxlang", "server.bxs"]
+# start.sh points the bx-monitor module at this collector, then runs boxlang server.bxs
+CMD ["./start.sh"]
 
 # ── Tests ────────────────────────────────────────────────────────────────
 # The specs, run in the image above: the same BoxLang and modules as the

@@ -32,6 +32,16 @@ app.schedule( 60 * 60 * 1000, () => {
 	}
 }, { name: "retention", immediate: true } )
 
+// The collector's own card (start.sh) gets a check of its database. The function is
+// bx-monitor's, and is missing where the module isn't installed, as in a checkout.
+try {
+	monitorRegisterCheck( "database", () => {
+		svc.db.rows( "SELECT 1 AS Up" )
+		return { status: "ok", detail: "" }
+	} )
+} catch ( any e ) {
+}
+
 // a lost server is one that has missed five heartbeats, so looking once per interval notices in time
 app.schedule( max( 10, settings.ingest.heartbeatIntervalSec ) * 1000, () => {
 	try {

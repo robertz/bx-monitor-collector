@@ -66,6 +66,15 @@ class extends="testbox.system.BaseSpec" {
 				expect( variables.alerts.check() ).toBeEmpty()
 			} )
 
+			it( "waits after the collector starts before calling anything lost", () => {
+				var cautious = new Alerts( variables.svc.db, variables.svc.servers, variables.svc.clock, variables.sender, "", 330000 )
+				cautious.check()
+				variables.svc.clock.advance( 200000 )
+				expect( cautious.check() ).toBeEmpty()
+				variables.svc.clock.advance( 200000 )
+				expect( cautious.check().map( ( p ) => p.event ) ).toBe( [ "server.lost" ] )
+			} )
+
 			it( "tries again when the webhook didn't take a message", () => {
 				variables.alerts.check()
 				variables.svc.clock.advance( 200000 )

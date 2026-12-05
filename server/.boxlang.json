@@ -1,0 +1,13 @@
+{
+	"modules": {
+		"bxMonitor": {
+			"settings": {
+				"collectorUrl": "${env.BX_MONITOR_URL}",
+				"apiKey": "${env.BX_MONITOR_KEY}",
+				"serverName": "${env.BX_MONITOR_NAME:bx-monitor-collector}",
+				"environment": "${env.BX_MONITOR_ENVIRONMENT:production}",
+				"tags": [ "collector" ]
+			}
+		}
+	}
+}

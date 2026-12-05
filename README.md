@@ -124,6 +124,8 @@ All settings are environment variables. `.env.example` lists them with comments.
 | `MONITOR_ALERT_WEBHOOK_URL` | empty | Where alerts are POSTed. Empty means no alerts are sent. See [Alerts](#alerts). |
 | `MONITOR_ALERT_WEBHOOK_FORMAT` | `json` | `json`, `slack` or `discord`: the body the webhook expects. |
 | `MONITOR_PUBLIC_URL` | empty | The dashboard's address (`https://monitor.example.com`), for the link in each alert. |
+| `MONITOR_SELF` | `true` | The collector reports to itself and has a card of its own (tagged `collector`). `false` turns that off. |
+| `MONITOR_SELF_NAME` | `bx-monitor-collector` | The name on that card. |
 | `MONITOR_REQUEST_LOG` | `access` | `access` (a line per request), `json`, or `false`. |
 | `MONITOR_ENV` | `production` | `development` puts real error messages in `500` responses. |
 
@@ -244,6 +246,12 @@ Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server
 - **Errors** groups the same error across servers. Filter by server, environment, type, text and time. Opening an error shows each distinct stack trace once, with the times it happened and whatever differed between occurrences. *Copy link* gives an address that opens that error. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
 - **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. *Theme* switches between the system's setting, light and dark.
 
+## The collector's own card
+
+The image includes the `bx-monitor` module pointed at the collector itself, so it appears on its own dashboard like any other server: heap, CPU, request timings per route, its errors, and a `database` check. It uses the first of `MONITOR_API_KEYS`. `MONITOR_SELF=false` turns it off.
+
+It can't tell you the collector is down: when it stops, so does the thing that would notice. Watch `/health` from somewhere else for that. A collector run from a checkout (`boxlang server.bxs`) has no card unless you install the module there.
+
 ## Alerts
 
 Set `MONITOR_ALERT_WEBHOOK_URL` and the collector POSTs a message there when:
@@ -251,6 +259,8 @@ Set `MONITOR_ALERT_WEBHOOK_URL` and the collector POSTs a message there when:
 - a server is **lost** (five heartbeats missed), and when it is back. A server that shut down on purpose says nothing.
 - a **check** stops being `ok`, and when it is `ok` again.
 - an **error** appears that hasn't been seen before, or returns after being resolved: one message per server, naming up to five. Muted errors stay quiet.
+
+For the first five and a half minutes after it starts the collector calls nothing lost: after it has been down, every agent needs a while to get through again.
 
 It looks once per heartbeat interval. What it has already said is kept in the database, so a restart doesn't repeat it, and a message the webhook didn't accept (anything but a `2xx`, or no answer in 10 seconds) is tried again on the next look. The first time it sees a server or a check it only notes the state; errors already there when alerting arrives are not announced.
 
