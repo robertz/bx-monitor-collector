@@ -154,7 +154,7 @@ Keep the proxy's body limit at or above `MONITOR_MAX_BODY_BYTES`, or the proxy a
 
 ## Deploying
 
-`production/` holds what one server needs to run the collector from `main` behind a Cloudflare Tunnel, building the image on the server instead of pulling the published one. Set it up once:
+`production/` holds what one server needs to run the collector from `main` behind a Cloudflare Tunnel, building the image on the server instead of pulling the published one. It uses a MySQL container that is already running on that server, reached over its Docker network (`docker-mysql_default` unless `.env` sets `MYSQL_NETWORK`). Set it up once:
 
 ```bash
 mkdir -p ~/containers/bx-monitor-collector && cd ~/containers/bx-monitor-collector
@@ -163,13 +163,23 @@ curl -fsSL -o production.env https://raw.githubusercontent.com/robertz/bx-monito
 chmod +x deploy.sh && chmod 600 production.env
 ```
 
-Fill in `production.env` (the API key and the admin login), put the tunnel's connector token in `.env` as `TUNNEL_TOKEN=...`, and point the tunnel's public hostname at `http://collector:8080`. Then, now and for every later deploy:
+Make the collector a database and a user of its own on that MySQL (it creates its tables on start):
+
+```sql
+CREATE DATABASE bxmonitor_production CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'bxmonitor'@'%' IDENTIFIED BY '<a long random password>';
+GRANT ALL PRIVILEGES ON bxmonitor_production.* TO 'bxmonitor'@'%';
+```
+
+Fill in `production.env` (the API key, the admin login and the `MONITOR_DB_*` values), put the tunnel's connector token in `.env` as `TUNNEL_TOKEN=...`, and point the tunnel's public hostname at `http://collector:8080`. Then, now and for every later deploy:
 
 ```bash
 ./deploy.sh
 ```
 
 It pulls `main` into `src/`, builds the image, runs the specs in it and only then replaces the running collector; if the specs fail, the collector is left as it was. `SKIP_TESTS=1 ./deploy.sh` skips them. `./compose.sh` is `docker compose` for the deployment (`./compose.sh logs -f collector`). `.env` can also set `REPO_REF`, `COLLECTOR_MEMORY` (1g) and `COLLECTOR_CPUS` (1).
+
+The collector runs on a MySQL in ANSI mode with `sql_require_primary_key` on; the specs pass against one set up that way.
 
 ## Data and backups
 

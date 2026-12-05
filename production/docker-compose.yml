@@ -1,4 +1,4 @@
-# Production: bx-monitor-collector behind a Cloudflare Zero Trust tunnel, with SQLite.
+# Production: bx-monitor-collector behind a Cloudflare Zero Trust tunnel, on MySQL.
 #
 # Not run from the repo. On the server, a deployment folder (e.g.
 # ~/Containers/bx-monitor-collector) holds just deploy.sh, .env and
@@ -8,6 +8,12 @@
 #
 # No ports are published. cloudflared dials out to Cloudflare, and the tunnel's
 # public hostname (set in the Zero Trust dashboard) points at http://collector:8080.
+#
+# MySQL isn't started here. The collector joins the network of the MySQL container
+# already running on this host (docker-mysql's do-mirror-mysql by default) and
+# reaches it by container name; MYSQL_NETWORK picks another network. The database
+# and its user are made once by hand (README.md, "Deploying"), and production.env
+# says where they are.
 
 name: bx-monitor-collector
 
@@ -31,14 +37,12 @@ services:
       # fixed here, whatever production.env says
       PORT: "8080"
       MONITOR_ENV: production
-      MONITOR_DB_DRIVER: sqlite
-      MONITOR_DB_PATH: /data/monitor.db
+      MONITOR_DB_DRIVER: mysql
       # one proxy in front: cloudflared
       MONITOR_TRUST_PROXY: "1"
-    volumes:
-      - data:/data
     networks:
       - tunnel
+      - mysql
     logging: &logging
       driver: json-file
       options:
@@ -63,10 +67,9 @@ services:
         condition: service_healthy
     logging: *logging
 
-volumes:
-  # everything the collector stores
-  data: {}
-
 networks:
   # just the collector and cloudflared
   tunnel: {}
+  mysql:
+    external: true
+    name: ${MYSQL_NETWORK:-docker-mysql_default}
