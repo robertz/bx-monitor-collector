@@ -144,7 +144,7 @@ export default function ErrorsPage() {
             return (
               <li
                 key={entry.key}
-                className={`card error-group${entry.members.every((m) => m.mutedAt !== undefined || m.resolvedAt !== undefined) ? ' error-settled' : ''}`}
+                className={`card toned error-group${entry.members.every((m) => m.mutedAt !== undefined || m.resolvedAt !== undefined) ? '' : ' tone-lost'}`}
                 ref={isOpen ? scrollToLinked : undefined}
               >
                 <ErrorRow

@@ -18,7 +18,7 @@ export default function TrendBars({ values, from, barMs }: { values: number[]; f
       {values.map((n, i) => {
         const height = n === 0 ? 1 : Math.max(2, (n / top) * H)
         return (
-          <rect key={i} className={n === 0 ? 'trend-none' : 'trend-some'} x={i * 4} y={H - height} width="3" height={height}>
+          <rect key={i} className={n === 0 ? 'trend-none' : 'trend-some'} x={i * 4} y={H - height} width="3" height={height} rx="1">
             <title>{`${clockTime(from + i * barMs, withDate)}: ${plural(n, 'occurrence')}`}</title>
           </rect>
         )

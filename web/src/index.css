@@ -546,8 +546,8 @@ section.card {
     0 18px 32px -18px rgb(0 0 0 / 0.55);
 }
 
-/* heartbeats arriving: the dot beats */
-.pill-online .pill-dot {
+/* heartbeats arriving: the dot beats. Only a server's own pill: a check that is ok has no heartbeat */
+.pill-live .pill-dot {
   animation: beat 2.4s ease-out infinite;
 }
 
@@ -1634,10 +1634,6 @@ a.some-errors {
   }
 }
 
-.topbar nav a[aria-current='page'] {
-  border-bottom-color: var(--ok-solid);
-}
-
 /* the states to filter by, each a chip with its colour */
 .tally-button {
   display: inline-flex;
@@ -1769,61 +1765,13 @@ tbody tr {
   background: none;
 }
 
-/* the table of servers: each row edged in its state */
-.server-table tbody tr > :first-child {
-  padding-left: 0.75rem;
-  box-shadow: inset 3px 0 0 var(--idle-solid);
-}
-.server-table tr.row-online > :first-child {
-  box-shadow: inset 3px 0 0 var(--ok-solid);
-}
-.server-table tr.row-stale > :first-child,
-.server-table tr.row-degraded > :first-child {
-  box-shadow: inset 3px 0 0 var(--warn-solid);
-}
-.server-table tr.row-lost > :first-child,
-.server-table tr.row-down > :first-child {
-  box-shadow: inset 3px 0 0 var(--bad-solid);
-}
-.site-table tbody tr > :first-child {
-  box-shadow: none;
-  padding-left: 0;
-}
-
-/* an error still open is edged in red; one resolved or muted is not */
+/* an error still open wears red, like a lost server; one resolved or muted wears grey */
 .error-group {
-  position: relative;
-  overflow: hidden;
-  border-color: color-mix(in srgb, var(--bad-solid) 22%, var(--line));
-  background: linear-gradient(90deg, color-mix(in srgb, var(--bad-solid) 7%, var(--surface)) 0, var(--surface) 14rem);
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
-}
-
-.error-group::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  background: var(--bad-solid);
+  transition: border-color 0.15s;
 }
 
 .error-group:hover {
-  border-color: color-mix(in srgb, var(--bad-solid) 50%, var(--line));
-}
-
-.error-settled {
-  border-color: var(--line);
-  background: var(--surface);
-}
-
-.error-settled::before {
-  background: var(--idle-solid);
-}
-
-.error-settled:hover {
-  border-color: var(--line-strong);
+  border-color: color-mix(in srgb, var(--tone) 60%, var(--line));
 }
 
 .error-message {
@@ -1866,8 +1814,4 @@ p.empty {
   border: 1px dashed var(--line-strong);
   border-radius: 12px;
   background: color-mix(in srgb, var(--surface) 60%, transparent);
-}
-
-.danger h2 {
-  color: var(--bad);
 }

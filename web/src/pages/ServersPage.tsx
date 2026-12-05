@@ -409,10 +409,7 @@ function ServerTable({ servers, now }: { servers: Server[]; now: number }) {
             // numbers from a server that has gone quiet are what it last said: shown, but dimmed
             const dim = talking ? 'num' : 'num muted'
             return (
-              <tr
-                key={server.id}
-                className={`row-${server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state}`}
-              >
+              <tr key={server.id}>
                 <th scope="row">
                   <Link to={`/servers/${server.id}`}>{server.name}</Link>
                   {server.host && <span className="muted host"> {server.host}</span>}

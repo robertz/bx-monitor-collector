@@ -369,7 +369,7 @@ function RemoveServer({ server }: { server: Server }) {
   const navigate = useNavigate()
   const running = server.state === 'online' || server.state === 'stale'
   return (
-    <section className="card toned danger tone-lost">
+    <section className="card danger">
       <h2>Remove this server</h2>
       <p>
         Deletes {server.name} from the collector with its heartbeats and errors.{' '}

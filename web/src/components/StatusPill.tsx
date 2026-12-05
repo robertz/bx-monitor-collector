@@ -16,7 +16,7 @@ export default function StatusPill({ state, reported }: { state: CollectorState;
   const showReported = state === 'online' && reported !== undefined
   const tone = showReported && reported !== 'ok' ? reported : state
   return (
-    <span className={`pill pill-${tone}`} title={EXPLAIN[state]}>
+    <span className={`pill pill-${tone}${state === 'online' ? ' pill-live' : ''}`} title={EXPLAIN[state]}>
       <span className="pill-dot" aria-hidden="true" />
       {state}
       {showReported && <span className="pill-reported">{reported}</span>}
