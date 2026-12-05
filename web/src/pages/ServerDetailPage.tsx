@@ -150,8 +150,20 @@ export default function ServerDetailPage() {
         <div className="sparks">
           <Sparkline label="Heap used" points={series.map((p) => ({ at: p.at, value: p.heapUsed }))} {...span} format={bytes} ceiling={heapMax || undefined} />
           <Sparkline label="p95 response" points={series.map((p) => ({ at: p.at, value: p.p95Ms }))} {...span} format={millis} />
-          <Sparkline label={`Requests per ${bucketLabel}`} points={series.map((p) => ({ at: p.at, value: p.requestCount }))} {...span} format={count} />
-          <Sparkline label={`Errors per ${bucketLabel}`} points={series.map((p) => ({ at: p.at, value: p.errors }))} {...span} format={count} />
+          <Sparkline
+            label={`Requests per ${bucketLabel}`}
+            points={series.map((p) => ({ at: p.at, value: p.requestCount }))}
+            {...span}
+            format={count}
+            bars={{ bucketMs, failed: series.map((p) => ({ at: p.at, value: p.requestErrorCount })) }}
+          />
+          <Sparkline
+            label={`Errors per ${bucketLabel}`}
+            points={series.map((p) => ({ at: p.at, value: p.errors }))}
+            {...span}
+            format={count}
+            bars={{ bucketMs, tone: 'bad' }}
+          />
           <Sparkline label="CPU" points={series.map((p) => ({ at: p.at, value: p.cpuLoad }))} {...span} format={percent} ceiling={1} />
           <Sparkline label="Threads" points={series.map((p) => ({ at: p.at, value: p.threadCount }))} {...span} format={(n) => count(Math.round(n))} />
           <Sparkline label="Non-heap" points={series.map((p) => ({ at: p.at, value: p.nonHeapUsed }))} {...span} format={bytes} />
