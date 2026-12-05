@@ -1,7 +1,7 @@
 /**
  * POSTs an alert to the webhook as JSON. `format` shapes the body for the
  * receiver: "json" is everything Alerts knows (event, text, server, ...),
- * "slack" is { text } and "discord" is { content }, which is all those accept.
+ * "slack" is { text } and "discord" is { content }, which is what those accept.
  * With no URL nothing is sent and send() succeeds. Anything but a 2xx throws.
  */
 class {
@@ -25,11 +25,14 @@ class {
 	}
 
 	struct function bodyFor( required struct payload ) {
+		// Names, error messages and check details are whatever an agent sent. Escaped for
+		// Slack, they can't become a mention or a link that hides where it goes; Discord
+		// is told to ping nobody.
 		if ( variables.format == "slack" ) {
-			return { text: arguments.payload.text }
+			return { text: arguments.payload.text.replace( "&", "&amp;", "all" ).replace( "<", "&lt;", "all" ).replace( ">", "&gt;", "all" ) }
 		}
 		if ( variables.format == "discord" ) {
-			return { content: left( arguments.payload.text, 2000 ) }
+			return { content: left( arguments.payload.text, 2000 ), allowed_mentions: { parse: [] } }
 		}
 		return arguments.payload
 	}

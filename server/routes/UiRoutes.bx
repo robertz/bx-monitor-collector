@@ -37,8 +37,19 @@ class {
 			message  : "Too many login attempts. Try again in a few minutes."
 		} )
 
+		// Asking without a session cookie starts a session, which is a row in the database
+		// for an hour: one address gets to start only so many.
+		var newSessions = boxExpressRateLimit( { windowMs: 15 * 60 * 1000, max: arguments.svc.settings.admin.maxNewSessions, message: "Too many new sessions. Try again in a few minutes." } )
+		var starting    = ( req, res, next ) => {
+			if ( len( req.cookies[ "bxmonitor.sid" ] ?: "" ) ) {
+				next()
+			} else {
+				newSessions( req, res, next )
+			}
+		}
+
 		/** The dashboard calls this first: whether it's logged in, and the CSRF token. */
-		arguments.router.get( "/session", ( req, res ) => {
+		arguments.router.get( "/session", starting, ( req, res ) => {
 			var user = req.session.user ?: ""
 			res.json( Values::compact( {
 				authenticated : len( user ) > 0,

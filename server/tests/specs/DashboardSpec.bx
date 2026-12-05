@@ -58,6 +58,16 @@ class extends="testbox.system.BaseSpec" {
 				expect( tryLogin( { username: "admin", password: TestSupport::ADMIN_PASSWORD }, false ) ).toBe( 403 )
 			} )
 
+			it( "lets one address start only so many sessions, and tells strangers only that it is up", () => {
+				var strict = TestSupport::app( TestSupport::services( { admin: { maxNewSessions: 2 } } ) )
+				var first  = strict.inject( "/api/ui/session" )
+				expect( first.statusCode ).toBe( 200 )
+				expect( strict.inject( "/api/ui/session" ).statusCode ).toBe( 200 )
+				expect( strict.inject( "/api/ui/session" ).statusCode ).toBe( 429 )
+				expect( strict.inject( { url: "/api/ui/session", cookies: first.cookies } ).statusCode ).toBe( 200 )
+				expect( strict.inject( "/api/health" ).json() ).toBe( { status: "ok" } )
+			} )
+
 			it( "sets the session cookie HttpOnly and SameSite=Lax", () => {
 				var first  = variables.app.inject( "/api/ui/session" )
 				var cookie = first.setCookies.filter( ( line ) => line.findNoCase( "bxmonitor.sid=" ) == 1 )[ 1 ]

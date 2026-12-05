@@ -45,7 +45,9 @@ class {
 				user             : setting( "MONITOR_ADMIN_USER", "" ),
 				password         : setting( "MONITOR_ADMIN_PASSWORD", "" ),
 				sessionDays      : int( setting( "MONITOR_SESSION_DAYS", 30 ) ),
-				maxLoginAttempts : int( setting( "MONITOR_MAX_LOGIN_ATTEMPTS", 10 ) )
+				maxLoginAttempts : int( setting( "MONITOR_MAX_LOGIN_ATTEMPTS", 10 ) ),
+				// sessions one address can start in 15 minutes by asking without a cookie
+				maxNewSessions   : int( setting( "MONITOR_MAX_NEW_SESSIONS", 60 ) )
 			},
 			retention : {
 				heartbeatDays : int( setting( "HEARTBEAT_RETENTION_DAYS", 7 ) ),

@@ -121,6 +121,7 @@ All settings are environment variables. `.env.example` lists them with comments.
 | `MONITOR_MAX_BODY_BYTES` | `1048576` | Largest request body accepted. Larger is answered `413`. |
 | `MONITOR_SESSION_DAYS` | `30` | How long a dashboard login lasts. |
 | `MONITOR_MAX_LOGIN_ATTEMPTS` | `10` | Login attempts allowed per address in 15 minutes. |
+| `MONITOR_MAX_NEW_SESSIONS` | `60` | Dashboard sessions one address can start in 15 minutes. |
 | `MONITOR_ALERT_WEBHOOK_URL` | empty | Where alerts are POSTed. Empty means no alerts are sent. See [Alerts](#alerts). |
 | `MONITOR_ALERT_WEBHOOK_FORMAT` | `json` | `json`, `slack` or `discord`: the body the webhook expects. |
 | `MONITOR_PUBLIC_URL` | empty | The dashboard's address (`https://monitor.example.com`), for the link in each alert. |

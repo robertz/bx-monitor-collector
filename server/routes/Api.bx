@@ -4,7 +4,7 @@ import services.ApiError;
  * Builds the BoxExpress app. server.bxs listens; the specs build the same app.
  *
  *   /health           open: "ok"
- *   /api/health       open: the database answers, and the schema version
+ *   /api/health       open: whether the database answers
  *   /api/v1/*         the ingest API: an API key (Authorization: Bearer)
  *   /api/ui/*         the dashboard's API: session + CSRF, then the admin login
  *   everything else   the built dashboard (web/dist), index.html as the SPA fallback
@@ -42,13 +42,23 @@ class {
 		app.set( "requestTimeoutMs", 30000 )
 		app.use( boxExpressHelmet( { contentSecurityPolicy: contentSecurityPolicy(), frameOptions: "DENY" } ) )
 
+		// only over HTTPS (behind a proxy, that needs MONITOR_TRUST_PROXY): on plain HTTP a browser ignores it anyway
+		app.use( ( req, res, next ) => {
+			if ( req.secure ) {
+				res.set( "Strict-Transport-Security", "max-age=31536000" )
+			}
+			next()
+		} )
+
 		app.get( "/health", ( req, res ) => res.send( "ok" ) )
 
 		var db       = arguments.svc.db
 		var migrator = arguments.svc.migrator
 		app.get( "/api/health", ( req, res ) => {
 			try {
-				res.json( { status: "ok", database: db.getDialect(), schemaVersion: migrator.currentVersion() } )
+				// asked for the answer, not told: which database and schema this is isn't for strangers
+				migrator.currentVersion()
+				res.json( { status: "ok" } )
 			} catch ( any e ) {
 				res.status( 503 ).json( { status: "error", error: true, code: "unavailable", message: "Database unavailable" } )
 			}

@@ -52,5 +52,5 @@ app.schedule( max( 10, settings.ingest.heartbeatIntervalSec ) * 1000, () => {
 }, { name: "alerts" } )
 
 app.listen( settings.server.port, ( port ) => {
-	println( "bx-monitor-collector listening on http://localhost:#port# (#settings.database.driver#, #settings.ingest.apiKeys.len()# API key#settings.ingest.apiKeys.len() == 1 ? '' : 's'#, alerts #svc.webhook.enabled() ? 'to the webhook' : 'off: no MONITOR_ALERT_WEBHOOK_URL'#)" )
+	println( "bx-monitor-collector listening on http://localhost:#port# (#settings.database.driver# at schema #svc.migrator.currentVersion()#, #settings.ingest.apiKeys.len()# API key#settings.ingest.apiKeys.len() == 1 ? '' : 's'#, alerts #svc.webhook.enabled() ? 'to the webhook' : 'off: no MONITOR_ALERT_WEBHOOK_URL'#)" )
 } )

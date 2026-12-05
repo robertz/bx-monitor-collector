@@ -33,7 +33,7 @@ class {
 				password : getSystemSetting( "MONITOR_TEST_DB_PASSWORD", "" )
 			},
 			ingest    : { apiKeys: [ static.API_KEY, static.OTHER_API_KEY ], heartbeatIntervalSec: 30, errorSamples: 5 },
-			admin     : { user: static.ADMIN_USER, password: static.ADMIN_PASSWORD, sessionDays: 30, maxLoginAttempts: 1000 },
+			admin     : { user: static.ADMIN_USER, password: static.ADMIN_PASSWORD, sessionDays: 30, maxLoginAttempts: 1000, maxNewSessions: 100000 },
 			retention : { heartbeatDays: 7, errorDays: 30 }
 		} )
 		for ( var section in arguments.overrides ) {

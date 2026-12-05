@@ -148,7 +148,9 @@ class extends="testbox.system.BaseSpec" {
 			it( "shapes the webhook body for the receiver", () => {
 				var payload = { event: "server.lost", text: "feedhouse-prod is lost", server: { name: "feedhouse-prod" } }
 				expect( new WebhookSender( "https://hooks.example/x", "slack" ).bodyFor( payload ) ).toBe( { text: "feedhouse-prod is lost" } )
-				expect( new WebhookSender( "https://hooks.example/x", "discord" ).bodyFor( payload ) ).toBe( { content: "feedhouse-prod is lost" } )
+				expect( new WebhookSender( "https://hooks.example/x", "discord" ).bodyFor( payload ) ).toBe( { content: "feedhouse-prod is lost", allowed_mentions: { parse: [] } } )
+				var sly = { text: "<!channel> a & b <https://evil.example|click>" }
+				expect( new WebhookSender( "https://hooks.example/x", "slack" ).bodyFor( sly ).text ).toBe( "&lt;!channel&gt; a &amp; b &lt;https://evil.example|click&gt;" )
 				expect( new WebhookSender( "https://hooks.example/x" ).bodyFor( payload ) ).toBe( payload )
 				expect( new WebhookSender().enabled() ).toBeFalse()
 				new WebhookSender().send( payload )
