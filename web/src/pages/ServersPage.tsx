@@ -2,11 +2,10 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useServers } from '../api/hooks'
 import type { Server } from '../api/types'
-import HeapBar from '../components/HeapBar'
 import MiniTrend from '../components/MiniTrend'
 import StatusPill from '../components/StatusPill'
 import { useCollectorNow } from '../lib/clock'
-import { ago, clockTime, count, duration, millis, percent, plural } from '../lib/format'
+import { ago, bytes, clockTime, count, duration, millis, percent, plural } from '../lib/format'
 
 /** Trouble first: lost, then stale, then online, with stopped last. */
 const ORDER = { lost: 0, stale: 1, online: 2, stopped: 3 } as const
@@ -272,21 +271,67 @@ function Absence({ server, now }: { server: Server; now: number }) {
   return <>down {duration((now - server.lastSeenAt) / 1000)}</>
 }
 
+type Tone = 'fine' | 'warm' | 'high'
+
+function toneOf(fraction: number): Tone {
+  return fraction >= 0.9 ? 'high' : fraction >= 0.75 ? 'warm' : 'fine'
+}
+
+/** One of a card's three numbers; `fraction` adds the bar along its foot. */
+function Vital({ label, value, detail, fraction }: { label: string; value: string; detail?: string; fraction?: number }) {
+  const meter = fraction === undefined ? undefined : Math.min(1, Math.max(0, fraction))
+  return (
+    <div className={`vital${meter === undefined ? '' : ` vital-${toneOf(meter)}`}`}>
+      <dt>{label}</dt>
+      <dd>
+        <span className="vital-value">{value}</span>
+        {detail && <span className="vital-detail">{detail}</span>}
+      </dd>
+      {meter !== undefined && (
+        <span className="vital-meter" aria-hidden="true">
+          <span style={{ width: `${Math.max(meter * 100, 2)}%` }} />
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** What a card says across its width when the server isn't simply online. */
+function absenceLine(server: Server, now: number): string {
+  const quietFor = duration((now - server.lastSeenAt) / 1000)
+  if (server.state === 'stale') return `Heartbeat overdue: nothing for ${quietFor}`
+  if (server.state === 'lost') return `No heartbeat for ${quietFor}`
+  if (server.state === 'stopped') {
+    const when = server.stoppedAt === undefined ? '' : ` ${ago(now - server.stoppedAt)}`
+    return `Shut down${when}${server.stopReason ? ` (${server.stopReason})` : ''}`
+  }
+  return ''
+}
+
 function ServerCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
   const talking = isTalking(server)
   const uptime = uptimeOf(server, now)
   const requests = hours(server.recent?.requests)
+  const failed = hours(server.recent?.errors)
+  const failedShare = requests.lastTotal > 0 ? failed.lastTotal / requests.lastTotal : 0
+  const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms } = server.latest
+  const heap = heapFraction(server)
+  // a server that says it is degraded or down is trouble even while its heartbeats arrive
+  const tone = server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
+  const absence = absenceLine(server, now)
   return (
-    <article className={`card server-card state-${server.state}`}>
+    <article className={`card server-card tone-${tone}${talking ? '' : ' is-quiet'}`}>
       <div className="server-card-head">
-        <h2>
-          <Link className="card-link" to={`/servers/${server.id}`}>
-            {server.name}
-          </Link>
-        </h2>
+        <div className="server-card-title">
+          <h2>
+            <Link className="card-link" to={`/servers/${server.id}`}>
+              {server.name}
+            </Link>
+          </h2>
+          {showHost && server.host && <p className="card-host">{server.host}</p>}
+        </div>
         <StatusPill state={server.state} reported={server.reportedStatus} />
       </div>
-      {showHost && server.host && <p className="card-host">{server.host}</p>}
       <div className="tags">
         {server.environment && <span className="tag tag-env">{server.environment}</span>}
         {server.tags.map((name) => (
@@ -295,33 +340,53 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
           </span>
         ))}
       </div>
-      <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
+      {absence && <p className="card-absence">{absence}</p>}
+      <dl className="vitals" aria-label={talking ? 'Now' : 'When last reported'}>
+        <Vital
+          label="Heap"
+          value={heap < 0 ? '—' : percent(heap)}
+          detail={heapMax ? `of ${bytes(heapMax)}` : undefined}
+          fraction={heap < 0 ? undefined : heap}
+        />
+        <Vital
+          label="CPU"
+          value={cpuLoad === undefined ? '—' : percent(cpuLoad)}
+          detail={threadCount === undefined ? undefined : plural(threadCount, 'thread')}
+          fraction={cpuLoad}
+        />
+        <Vital label="p95" value={p95Ms === undefined ? '—' : millis(p95Ms)} detail={p50Ms === undefined ? undefined : `p50 ${millis(p50Ms)}`} />
+      </dl>
       <div className="card-trend">
-        <span>Requests, last hour</span>
-        <MiniTrend values={requests.last} label={`${plural(requests.lastTotal, 'request')} in the last hour`} dim={!talking} />
-        <span className="card-trend-total">{count(requests.lastTotal)}</span>
+        <div className="card-trend-head">
+          <span>Requests, last hour</span>
+          <span className="card-trend-total">
+            {failed.lastTotal > 0 && (
+              <span
+                className={failedShare >= 0.01 ? 'card-trend-failed' : 'card-trend-few'}
+                title={`${plural(failed.lastTotal, 'request')} failed in the last hour`}
+              >
+                {failedShare < 0.001 ? '<0.1%' : `${(failedShare * 100).toFixed(failedShare < 0.1 ? 1 : 0)}%`} failed
+              </span>
+            )}
+            <strong>{count(requests.lastTotal)}</strong>
+          </span>
+        </div>
+        <MiniTrend
+          values={requests.last}
+          errors={failed.last}
+          label={`${plural(requests.lastTotal, 'request')} in the last hour, ${count(failed.lastTotal)} failed`}
+          dim={!talking}
+        />
       </div>
       <dl className="facts">
         <div>
           <dt>Last seen</dt>
           <dd>{talking ? ago(now - server.lastSeenAt) : clockTime(server.lastSeenAt, now - server.lastSeenAt > 43_200_000)}</dd>
         </div>
-        {talking ? (
-          <div>
-            <dt>Uptime</dt>
-            <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
-          </div>
-        ) : server.state === 'stopped' && server.stoppedAt !== undefined ? (
-          <div>
-            <dt>Stopped</dt>
-            <dd>{ago(now - server.stoppedAt)}</dd>
-          </div>
-        ) : (
-          <div>
-            <dt>Down for</dt>
-            <dd>{duration((now - server.lastSeenAt) / 1000)}</dd>
-          </div>
-        )}
+        <div>
+          <dt>{talking ? 'Uptime' : 'Ran for'}</dt>
+          <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
+        </div>
         <div>
           <dt>Errors, 24 h</dt>
           <dd>
