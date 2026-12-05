@@ -106,7 +106,7 @@ All settings are environment variables. `.env.example` lists them with comments.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `MONITOR_API_KEYS` | none, required | Keys agents send as `Authorization: Bearer <key>`. Comma-separated for more than one. |
+| `MONITOR_API_KEYS` | none, required | Keys agents send as `Authorization: Bearer <key>`. Comma-separated for more than one. The collector's own card uses the first; give your applications keys from the dashboard's Sites page instead. |
 | `MONITOR_ADMIN_USER` | none, required | The dashboard's only username. |
 | `MONITOR_ADMIN_PASSWORD` | none, required | Its password. Hashed in memory at start; never stored. |
 | `PORT` | `8080` | Port the collector listens on. Compose fixes it at 8080 inside the container; change the published port in the compose file. |
@@ -245,6 +245,7 @@ Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server
 - **Servers** lists every server as cards or as a table, trouble first. Click a count beside the heading (`1 lost`) to see only those servers; search by name or host, filter by environment or tag, and sort by status, errors, heap or last seen. Each card draws the last hour's requests. The 24-hour error count turns red only when it needs a look: errors not seen before today (`2 new`), or more this hour than the hour before (`rising`). A server that has gone quiet keeps the numbers it last reported, dimmed, and says how long it has been down. The browser tab's title and icon carry the worst state, so a pinned tab is enough to notice a lost server.
 - **A server's page** draws heap, non-heap, p95, requests, errors, request error rate, CPU and threads over the last 1, 6 or 24 hours (it opens on the shortest range that holds the data); point at a chart to read a value and its time. It shows when each check was not ok, and ranks its routes by requests, errors, error rate or p95. "Remove server" deletes it with its history; a server that is still running registers again on its next heartbeat.
 - **Errors** groups the same error across servers. Filter by server, environment, type, text and time. Opening an error shows each distinct stack trace once, with the times it happened and whatever differed between occurrences. *Copy link* gives an address that opens that error. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
+- **Sites** gives each application an API key of its own. Add a site and its key is shown once, with the `bx-monitor` settings to paste; the list shows which servers report with each key and when it was last used. Revoking a key cuts those servers off at their next heartbeat (they get `401`), and a revoked key can then be removed. Keys from `MONITOR_API_KEYS` keep working beside them and are changed only in the collector's settings.
 - **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. *Theme* switches between the system's setting, light and dark.
 
 ## The collector's own card

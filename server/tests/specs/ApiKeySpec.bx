@@ -1,0 +1,86 @@
+import tests.helpers.TestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Sites and their API keys", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.session = TestSupport::login( variables.app )
+			} )
+
+			var ui = ( string method, string path, any body = {} ) => variables.app.inject( {
+				method  : method,
+				url     : "/api/ui" & path,
+				cookies : variables.session.cookies,
+				headers : { "X-CSRF-Token": variables.session.csrfToken },
+				body    : body
+			} )
+
+			it( "makes a key that is shown once and stored only as a hash", () => {
+				var made = ui( "POST", "/keys", { name: "  Feedhouse  " } )
+				expect( made.statusCode ).toBe( 201 )
+				var answer = made.json()
+				expect( answer.secret ).toMatch( "^bxm_[0-9a-f]{64}$" )
+				expect( answer.key.name ).toBe( "Feedhouse" )
+				expect( answer.key.prefix ).toBe( left( answer.secret, 12 ) )
+				expect( answer.key.servers ).toBeEmpty()
+
+				var stored = variables.svc.db.row( "SELECT * FROM ApiKeys" )
+				expect( stored.KeyHash ).toBe( lcase( hash( answer.secret, "SHA-256" ) ) )
+				expect( jsonSerialize( ui( "GET", "/keys" ).json() ) ).notToInclude( answer.secret )
+			} )
+
+			it( "lets an agent in with the key and shows the server under its site", () => {
+				var secret = ui( "POST", "/keys", { name: "Feedhouse" } ).json().secret
+				expect( TestSupport::ingest( variables.app, "/register", TestSupport::registration(), secret ).statusCode ).toBe( 200 )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), secret ).statusCode ).toBe( 204 )
+
+				var listed = ui( "GET", "/keys" ).json()
+				expect( listed.keys.len() ).toBe( 1 )
+				expect( listed.keys[ 1 ].servers.map( ( s ) => s.name ) ).toBe( [ "feedhouse-prod" ] )
+				expect( listed.keys[ 1 ].lastUsedAt ).toBe( TestSupport::T0 )
+				expect( listed.environment.servers ).toBeEmpty()
+				expect( listed.environment.keys ).toBe( 2 )
+			} )
+
+			it( "lists a server that uses a key from the environment apart", () => {
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				expect( ui( "GET", "/keys" ).json().environment.servers.map( ( s ) => s.name ) ).toBe( [ "feedhouse-prod" ] )
+			} )
+
+			it( "refuses a revoked key at once, and only removes a key that is revoked", () => {
+				var made = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration(), made.secret )
+				expect( ui( "DELETE", "/keys/" & made.key.id ).statusCode ).toBe( 409 )
+
+				expect( ui( "POST", "/keys/#made.key.id#/revoke" ).statusCode ).toBe( 204 )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), made.secret ).statusCode ).toBe( 401 )
+				expect( ui( "POST", "/keys/#made.key.id#/revoke" ).statusCode ).toBe( 404 )
+				expect( ui( "GET", "/keys" ).json().keys[ 1 ] ).toHaveKey( "revokedAt" )
+
+				expect( ui( "DELETE", "/keys/" & made.key.id ).statusCode ).toBe( 204 )
+				var listed = ui( "GET", "/keys" ).json()
+				expect( listed.keys ).toBeEmpty()
+				expect( listed.environment.servers ).toBeEmpty()
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() ).statusCode ).toBe( 204 )
+			} )
+
+			it( "wants a name, a login and a CSRF token", () => {
+				expect( ui( "POST", "/keys", { name: "   " } ).statusCode ).toBe( 400 )
+				expect( variables.app.inject( "/api/ui/keys" ).statusCode ).toBe( 401 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui/keys", cookies: variables.session.cookies, body: { name: "x" } } ).statusCode ).toBe( 403 )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), "bxm_" & "0".repeat( 64 ) ).statusCode ).toBe( 401 )
+			} )
+
+		} )
+	}
+
+}

@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchSession, request } from './client'
-import type { ErrorAction, ErrorFilters, ErrorGroupDetail, ErrorList, RangeName, ServerDetail, ServerList } from './types'
+import type { CreatedKey, ErrorAction, ErrorFilters, ErrorGroupDetail, ErrorList, KeyList, RangeName, ServerDetail, ServerList } from './types'
 
 /** The dashboard polls: no websockets in v1. */
 const POLL_MS = 10_000
@@ -59,5 +59,33 @@ export function useSetErrorState() {
   return useMutation({
     mutationFn: (change: { ids: string[]; action: ErrorAction }) => request<void>('/api/ui/errors/state', { method: 'POST', json: change }),
     onSuccess: () => Promise.all([queryClient.invalidateQueries({ queryKey: ['errors'] }), queryClient.invalidateQueries({ queryKey: ['servers', 'one'] })]),
+  })
+}
+
+export function useKeys() {
+  return useQuery({ queryKey: ['keys'], queryFn: () => request<KeyList>('/api/ui/keys'), refetchInterval: POLL_MS })
+}
+
+export function useCreateKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (name: string) => request<CreatedKey>('/api/ui/keys', { method: 'POST', json: { name } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['keys'] }),
+  })
+}
+
+export function useRevokeKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => request<void>(`/api/ui/keys/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['keys'] }),
+  })
+}
+
+export function useRemoveKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => request<void>(`/api/ui/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['keys'] }),
   })
 }

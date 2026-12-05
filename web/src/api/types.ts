@@ -158,3 +158,28 @@ export interface ErrorList {
   environments: string[]
   types: string[]
 }
+
+/** A site: an API key made in the dashboard, and the servers that registered with it. */
+export interface ApiKey {
+  id: string
+  name: string
+  /** the key's first characters, to tell keys apart */
+  prefix: string
+  createdAt: number
+  lastUsedAt?: number
+  revokedAt?: number
+  servers: { id: string; name: string }[]
+}
+
+export interface KeyList {
+  now: number
+  keys: ApiKey[]
+  /** keys set in MONITOR_API_KEYS, and the servers using one of them */
+  environment: { keys: number; servers: { id: string; name: string }[] }
+}
+
+export interface CreatedKey {
+  key: ApiKey
+  /** the key itself: sent once, when it is made */
+  secret: string
+}

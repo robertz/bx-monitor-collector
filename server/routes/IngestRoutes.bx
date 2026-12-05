@@ -10,20 +10,27 @@ class {
 	static void function register( required router, required struct svc ) {
 		var auth   = arguments.svc.auth
 		var ingest = arguments.svc.ingest
+		var keys   = arguments.svc.keys
 
 		// the key is checked before the body is parsed
 		arguments.router.use( ( req, res, next ) => {
 			var token = auth.bearerToken( req.get( "Authorization" ) ?: "" )
 			// an empty token still goes through the comparison, so a missing key takes as long as a wrong one
-			if ( !auth.apiKeyValid( token ) || !len( token ) ) {
+			var fromEnvironment = auth.apiKeyValid( token )
+			// a key made in the dashboard; "" for one of MONITOR_API_KEYS
+			var keyId = fromEnvironment ? "" : keys.idFor( token )
+			if ( !len( token ) || ( !fromEnvironment && !len( keyId ) ) ) {
 				ApiError::unauthorized( "Missing or invalid API key" )
 			}
+			req.apiKeyId = keyId
 			next()
 		} )
 		arguments.router.use( boxExpressJSON( { limit: arguments.svc.settings.server.maxBodyBytes } ) )
 
 		arguments.router.post( "/register", ( req, res ) => {
-			res.json( ingest.register( IngestRoutes::payload( req ) ) )
+			var registered = ingest.register( IngestRoutes::payload( req ) )
+			keys.attach( registered.serverId, req.apiKeyId )
+			res.json( registered )
 		} )
 
 		arguments.router.post( "/heartbeat", ( req, res ) => {

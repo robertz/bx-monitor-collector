@@ -52,6 +52,8 @@ class {
 		arguments.svc.db.execute( "DELETE FROM Servers" )
 		arguments.svc.db.execute( "DELETE FROM Sessions" )
 		arguments.svc.db.execute( "DELETE FROM AlertStates" )
+		arguments.svc.db.execute( "DELETE FROM ApiKeys" )
+		arguments.svc.keys.reload()
 	}
 
 	static function app( required struct svc ) {

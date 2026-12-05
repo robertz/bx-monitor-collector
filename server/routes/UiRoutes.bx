@@ -97,6 +97,8 @@ class {
 		var heartbeats = arguments.svc.heartbeats
 		var errors     = arguments.svc.errors
 		var clock      = arguments.svc.clock
+		var keys       = arguments.svc.keys
+		var envKeys    = arguments.svc.settings.ingest.apiKeys.len()
 
 		arguments.router.get( "/servers", ( req, res ) => {
 			var now    = clock.now()
@@ -189,6 +191,40 @@ class {
 				ApiError::badRequest( "ids must be between 1 and 500 error group ids" )
 			}
 			errors.setState( ids, action, clock.now() )
+			res.status( 204 ).end()
+		} )
+
+		/** Sites: the API keys made here, and who is using the ones from MONITOR_API_KEYS. */
+		arguments.router.get( "/keys", ( req, res ) => {
+			res.json( { now: clock.now(), keys: keys.list(), environment: { keys: envKeys, servers: keys.environmentServers() } } )
+		} )
+
+		/** The answer is the only time the key itself is sent. */
+		arguments.router.post( "/keys", ( req, res ) => {
+			var name = trim( Values::str( isStruct( req.body ) ? req.body : {}, "name", 100 ) )
+			if ( !len( name ) ) {
+				ApiError::badRequest( "A site needs a name" )
+			}
+			res.status( 201 ).json( keys.create( name ) )
+		} )
+
+		arguments.router.post( "/keys/:id/revoke", ( req, res ) => {
+			if ( !keys.revoke( req.params.id ) ) {
+				ApiError::notFound( "No such key, or it is already revoked" )
+			}
+			res.status( 204 ).end()
+		} )
+
+		/** Only a revoked key: removing one that still works would be a revoke nobody meant. */
+		arguments.router.delete( "/keys/:id", ( req, res ) => {
+			var key = keys.byId( req.params.id )
+			if ( key.isEmpty() ) {
+				ApiError::notFound( "No such key" )
+			}
+			if ( !key.keyExists( "revokedAt" ) ) {
+				ApiError::conflict( "Revoke the key before removing it" )
+			}
+			keys.remove( req.params.id )
 			res.status( 204 ).end()
 		} )
 
