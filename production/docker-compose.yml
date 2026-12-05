@@ -49,6 +49,22 @@ services:
         max-size: 10m
         max-file: "5"
 
+  # nightly dumps of the database to ./backups (backup.sh).
+  # ./compose.sh run --rm backup now makes one at once.
+  backup:
+    image: mysql:8.4.13
+    restart: unless-stopped
+    entrypoint: ["bash", "/usr/local/bin/backup.sh"]
+    env_file: production.env
+    volumes:
+      - ./src/production/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./backups:/backups
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - mysql
+    logging: *logging
+
   cloudflared:
     # pinned; Cloudflare stops supporting a connector about a year after its release,
     # and the tunnel's page in Zero Trust flags it then

@@ -183,7 +183,7 @@ The collector runs on a MySQL in ANSI mode with `sql_require_primary_key` on; th
 
 ## Data and backups
 
-With SQLite everything is in the `/data` volume: `monitor.db` and its `-wal` and `-shm` files. Stop the collector before copying them, so the copy is consistent:
+**SQLite.** Everything is in the `/data` volume: `monitor.db` and its `-wal` and `-shm` files. Stop the collector before copying them, so the copy is consistent:
 
 ```bash
 docker compose stop
@@ -193,7 +193,16 @@ docker compose start
 
 Heartbeats sent while it is stopped are lost; servers show as `stale` or `lost` until their next one arrives.
 
-Wiping the database is safe: each agent gets `409` on its next heartbeat, registers again, and reappears.
+**MySQL.** The `production/` deployment has a `backup` service that dumps the database to `backups/` every night at `BACKUP_HOUR_UTC` (8) and keeps `BACKUP_KEEP_DAYS` (14) days of them. `deploy.sh` also takes one before it replaces a running collector with a new image, and stops if that dump fails. The dumps are on the same disk as the database, so copy them elsewhere if losing the host matters. To take one now, and to restore one (stop the collector first, so nothing writes while it loads):
+
+```bash
+./compose.sh run --rm backup now
+./compose.sh stop collector
+gunzip -c backups/bxmonitor_production-2026-12-05.sql.gz | docker exec -i do-mirror-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" bxmonitor_production'
+./compose.sh start collector
+```
+
+Wiping the database is safe either way: each agent gets `409` on its next heartbeat, registers again, and reappears.
 
 ## Development
 

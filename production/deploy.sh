@@ -75,13 +75,21 @@ elif ! src/production/test-image.sh; then
 fi
 
 # compose doesn't recreate a container when only its image is new: say so.
-# The collector applies its migrations as it starts; its data is in the volume.
+# The collector applies its migrations as it starts, so the database is dumped
+# to backups/ first; a dump that fails stops here, with the collector untouched.
 recreate=()
+mkdir -p "$here/backups"
 if [[ -n $previous && $previous != "$current" ]]; then
 	recreate=(--force-recreate)
+	if ! compose run --rm backup now "$(date -u +%Y%m%d-%H%M%S)-predeploy"; then
+		echo "The database dump failed, so the collector wasn't changed" >&2
+		exit 1
+	fi
 fi
 # (the odd expansion: an empty array is "unbound" to set -u in macOS's bash 3.2)
 compose up -d --remove-orphans ${recreate[@]+"${recreate[@]}"} collector
+# recreated every deploy: it reads backup.sh from src/, which may have changed
+compose up -d --force-recreate backup
 if [[ -n $(setting TUNNEL_TOKEN) ]]; then
 	compose up -d cloudflared
 else
