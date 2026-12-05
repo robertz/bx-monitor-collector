@@ -14,7 +14,7 @@ RUN npm run build
 # The bare BoxLang CLI: BoxExpress runs its own HTTP server, and serves the
 # API and the dashboard on one port. Pinned so a rebuild never changes
 # BoxLang underneath; bump it deliberately.
-FROM ortussolutions/boxlang:cli-1.19.0 AS app
+FROM ortussolutions/boxlang:cli-1.20.0 AS app
 
 ENV APP_DIR=/app
 WORKDIR $APP_DIR
