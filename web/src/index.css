@@ -1471,3 +1471,11 @@ a.some-errors {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.card-host {
+  margin: 0.15rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}

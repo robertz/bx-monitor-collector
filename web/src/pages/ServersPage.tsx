@@ -283,6 +283,7 @@ function ServerCard({ server, now }: { server: Server; now: number }) {
         </h2>
         <StatusPill state={server.state} reported={server.reportedStatus} />
       </div>
+      {server.host && <p className="card-host">{server.host}</p>}
       <div className="tags">
         {server.environment && <span className="tag tag-env">{server.environment}</span>}
         {server.tags.map((name) => (
