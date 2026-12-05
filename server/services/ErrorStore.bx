@@ -76,6 +76,18 @@ class {
 		return existing.Id
 	}
 
+	/** Open error groups first seen since a time: { serverId: count }. */
+	struct function newCountsSince( required numeric since ) {
+		var counts = {}
+		variables.db.rows(
+			"SELECT ServerId, COUNT( * ) AS Total FROM ErrorGroups WHERE FirstSeenAt >= ? AND ResolvedAt IS NULL AND MutedAt IS NULL GROUP BY ServerId",
+			[ arguments.since ]
+		).each( ( r ) => {
+			counts[ r.ServerId ] = int( r.Total )
+		} )
+		return counts
+	}
+
 	private struct function findGroup( required string serverId, required string fingerprint ) {
 		return variables.db.row(
 			"SELECT Id, FirstSeenAt, LastSeenAt FROM ErrorGroups WHERE ServerId = ? AND Fingerprint = ?",

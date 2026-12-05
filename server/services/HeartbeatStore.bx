@@ -80,7 +80,7 @@ class {
 		return variables.db.rows(
 			"SELECT ( ReceivedAt - ReceivedAt % #size# ) AS Bucket, AVG( HeapUsed ) AS HeapUsed, MAX( HeapMax ) AS HeapMax,
 				MAX( P95Ms ) AS P95Ms, SUM( RequestCount ) AS RequestCount, AVG( CpuLoad ) AS CpuLoad, AVG( ThreadCount ) AS ThreadCount,
-				SUM( ReportedErrorCount + DroppedErrors ) AS Errors
+				SUM( ReportedErrorCount + DroppedErrors ) AS Errors, AVG( NonHeapUsed ) AS NonHeapUsed, SUM( RequestErrorCount ) AS RequestErrorCount
 			FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?
 			GROUP BY ( ReceivedAt - ReceivedAt % #size# ) ORDER BY Bucket",
 			[ arguments.serverId, arguments.since ]
@@ -93,9 +93,41 @@ class {
 				requestCount : Values::numberOrNull( r.RequestCount ?: "" ),
 				cpuLoad      : Values::numberOrNull( r.CpuLoad ?: "" ),
 				threadCount  : Values::numberOrNull( r.ThreadCount ?: "" ),
+				nonHeapUsed  : Values::numberOrNull( r.NonHeapUsed ?: "" ),
+				requestErrorCount : Values::numberOrNull( r.RequestErrorCount ?: "" ),
 				errors       : int( r.Errors )
 			} )
 		} )
+	}
+
+	/**
+	 * Requests and errors per bar for every server, for the small trends on the
+	 * servers page: { serverId: { requests: [ n per bar ], errors: [ n per bar ] } }.
+	 * A server with no heartbeats in the span has no entry.
+	 */
+	struct function recent( required numeric from, required numeric barMs, required numeric bars ) {
+		var size   = int( arguments.barMs )
+		var start  = arguments.from
+		var count  = int( arguments.bars )
+		var byId   = {}
+		variables.db.rows(
+			"SELECT ServerId, ( ReceivedAt - ReceivedAt % #size# ) AS Bucket, SUM( RequestCount ) AS Requests,
+				SUM( ReportedErrorCount + DroppedErrors ) AS Errors
+			FROM Heartbeats WHERE ReceivedAt >= ?
+			GROUP BY ServerId, ( ReceivedAt - ReceivedAt % #size# )",
+			[ arguments.from ]
+		).each( ( r ) => {
+			var bar = int( ( r.Bucket - start ) / size ) + 1
+			if ( bar < 1 || bar > count ) {
+				return
+			}
+			if ( !byId.keyExists( r.ServerId ) ) {
+				byId[ r.ServerId ] = { requests: Values::zeros( count ), errors: Values::zeros( count ) }
+			}
+			byId[ r.ServerId ].requests[ bar ] = len( r.Requests ?: "" ) ? int( r.Requests ) : 0
+			byId[ r.ServerId ].errors[ bar ]   = int( r.Errors )
+		} )
+		return byId
 	}
 
 	/** When the oldest heartbeat since a time arrived, or 0 when there is none. */

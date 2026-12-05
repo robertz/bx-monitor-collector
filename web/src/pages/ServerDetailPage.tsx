@@ -121,111 +121,128 @@ export default function ServerDetailPage() {
           <Sparkline label={`Errors per ${bucketLabel}`} points={series.map((p) => ({ at: p.at, value: p.errors }))} {...span} format={count} />
           <Sparkline label="CPU" points={series.map((p) => ({ at: p.at, value: p.cpuLoad }))} {...span} format={percent} ceiling={1} />
           <Sparkline label="Threads" points={series.map((p) => ({ at: p.at, value: p.threadCount }))} {...span} format={(n) => count(Math.round(n))} />
+          <Sparkline label="Non-heap" points={series.map((p) => ({ at: p.at, value: p.nonHeapUsed }))} {...span} format={bytes} />
+          <Sparkline
+            label="Request error rate"
+            points={series.map((p) => ({ at: p.at, value: p.requestCount ? (p.requestErrorCount ?? 0) / p.requestCount : undefined }))}
+            {...span}
+            format={rate}
+          />
         </div>
       </section>
 
-      <div className="columns">
-        <section className="card">
-          <h2>Runtime</h2>
-          <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
-          <dl className="kv">
+      <section className="card">
+        <h2>Checks</h2>
+        {checks.length === 0 ? (
+          <p className="muted">This server reports no checks.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Check</th>
+                <th scope="col">Status</th>
+                <th scope="col" className="num">
+                  Latency
+                </th>
+                <th scope="col">Detail</th>
+              </tr>
+            </thead>
+            {checks.map((check) => (
+              <tbody key={check.name} className="check-rows">
+                <tr>
+                  <td className="mono">{check.name}</td>
+                  <td>
+                    <span className={`pill pill-${check.status === 'ok' ? 'online' : check.status}`}>
+                      <span className="pill-dot" aria-hidden="true" />
+                      {check.status}
+                    </span>
+                  </td>
+                  <td className="num">{check.latencyMs === undefined ? '—' : millis(check.latencyMs)}</td>
+                  <td>{check.detail || <span className="muted">—</span>}</td>
+                </tr>
+                <tr>
+                  <td colSpan={4}>
+                    <StatusStrip
+                      label={`${check.name} over the last ${rangeLabel}`}
+                      from={span.from}
+                      to={span.to}
+                      bucketMs={bucketMs}
+                      reported={reported}
+                      trouble={new Map((checkTrouble.find((t) => t.name === check.name)?.points ?? []).map((p) => [p.at, p.status]))}
+                    />
+                  </td>
+                </tr>
+              </tbody>
+            ))}
+          </table>
+        )}
+        {checks.length > 0 && (
+          <p className="strip-axis muted" aria-hidden="true">
+            <span>{rangeLabel} ago</span>
+            <span>now</span>
+          </p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Runtime</h2>
+        <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
+        <dl className="kv kv-wide">
+          <div>
             <dt>Last seen</dt>
             <dd>
               {ago(now - server.lastSeenAt)} <span className="muted">({dateTime(server.lastSeenAt)})</span>
             </dd>
+          </div>
+          <div>
             <dt>{talking ? 'Uptime' : 'Uptime, last'}</dt>
             <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
+          </div>
+          <div>
             <dt>Host</dt>
             <dd>{server.host || '—'}</dd>
+          </div>
+          <div>
             <dt>BoxLang</dt>
             <dd>{server.runtime.boxlangVersion || '—'}</dd>
+          </div>
+          <div>
             <dt>Java</dt>
             <dd>{server.runtime.javaVersion || '—'}</dd>
+          </div>
+          <div>
             <dt>OS</dt>
             <dd>{server.runtime.os || '—'}</dd>
+          </div>
+          <div>
             <dt>Runtime type</dt>
             <dd>{server.runtime.runtimeType}</dd>
-            <dt>Non-heap</dt>
-            <dd>{server.latest.nonHeapUsed === undefined ? '—' : bytes(server.latest.nonHeapUsed)}</dd>
-            <dt>Threads</dt>
-            <dd>{server.latest.threadCount ?? '—'}</dd>
-            <dt>CPU</dt>
-            <dd>{server.latest.cpuLoad === undefined ? '—' : percent(server.latest.cpuLoad)}</dd>
+          </div>
+          <div>
             <dt>Heartbeat every</dt>
             <dd>{server.heartbeatIntervalSec} s</dd>
+          </div>
+          <div>
             <dt>Agent</dt>
             <dd>
               {server.agentVersion || '—'} <span className="muted mono">{server.agentId}</span>
             </dd>
-          </dl>
-        </section>
+          </div>
+        </dl>
 
-        <section className="card">
-          <h2>Checks</h2>
-          {checks.length === 0 ? (
-            <p className="muted">This server reports no checks.</p>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="num">
-                    Latency
-                  </th>
-                  <th scope="col">Detail</th>
-                </tr>
-              </thead>
-              {checks.map((check) => (
-                <tbody key={check.name} className="check-rows">
-                  <tr>
-                    <td className="mono">{check.name}</td>
-                    <td>
-                      <span className={`pill pill-${check.status === 'ok' ? 'online' : check.status}`}>
-                        <span className="pill-dot" aria-hidden="true" />
-                        {check.status}
-                      </span>
-                    </td>
-                    <td className="num">{check.latencyMs === undefined ? '—' : millis(check.latencyMs)}</td>
-                    <td>{check.detail || <span className="muted">—</span>}</td>
-                  </tr>
-                  <tr>
-                    <td colSpan={4}>
-                      <StatusStrip
-                        label={`${check.name} over the last ${rangeLabel}`}
-                        from={span.from}
-                        to={span.to}
-                        bucketMs={bucketMs}
-                        reported={reported}
-                        trouble={new Map((checkTrouble.find((t) => t.name === check.name)?.points ?? []).map((p) => [p.at, p.status]))}
-                      />
-                    </td>
-                  </tr>
-                </tbody>
-              ))}
-            </table>
-          )}
-          {checks.length > 0 && (
-            <p className="strip-axis muted" aria-hidden="true">
-              <span>{rangeLabel} ago</span>
-              <span>now</span>
-            </p>
-          )}
-
-          <h2 className="spaced">Modules</h2>
-          {server.modules.length === 0 ? (
-            <p className="muted">No modules reported.</p>
-          ) : (
-            <ul className="modules">
-              {server.modules.map((module) => (
-                <li key={module.name}>
-                  <span className="mono">{module.name}</span> <span className="muted">{module.version}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+        <h2 className="spaced">Modules</h2>
+        {server.modules.length === 0 ? (
+          <p className="muted">No modules reported.</p>
+        ) : (
+          <ul className="modules">
+            {server.modules.map((module) => (
+              <li key={module.name}>
+                <span className="mono">{module.name}</span> <span className="muted">{module.version}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="card">
         <h2>Top routes, last hour</h2>
@@ -239,7 +256,7 @@ export default function ServerDetailPage() {
                 {sortHead('count', 'Requests')}
                 {sortHead('errorCount', 'Errors')}
                 {sortHead('errorRate', 'Error rate')}
-                {sortHead('p95Ms', 'Worst p95')}
+                {sortHead('p95Ms', 'p95, worst')}
               </tr>
             </thead>
             <tbody>
@@ -249,7 +266,12 @@ export default function ServerDetailPage() {
                   <td className="num">{count(route.count)}</td>
                   <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
                   <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
-                  <td className="num">{millis(route.p95Ms)}</td>
+                  <td
+                    className="num"
+                    title="95% of requests took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time."
+                  >
+                    ≤ {millis(route.p95Ms)}
+                  </td>
                 </tr>
               ))}
             </tbody>

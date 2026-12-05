@@ -3,9 +3,10 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useServers } from '../api/hooks'
 import type { Server } from '../api/types'
 import HeapBar from '../components/HeapBar'
+import MiniTrend from '../components/MiniTrend'
 import StatusPill from '../components/StatusPill'
 import { useCollectorNow } from '../lib/clock'
-import { ago, count, duration, millis, percent, plural } from '../lib/format'
+import { ago, clockTime, count, duration, millis, percent, plural } from '../lib/format'
 
 /** Trouble first: lost, then stale, then online, with stopped last. */
 const ORDER = { lost: 0, stale: 1, online: 2, stopped: 3 } as const
@@ -22,6 +23,23 @@ const SORTS = {
   seen: { label: 'Last seen', compare: (a: Server, b: Server) => b.lastSeenAt - a.lastSeenAt },
 } as const
 type SortName = keyof typeof SORTS
+
+const STATES = ['online', 'stale', 'lost', 'stopped'] as const
+
+/** The last hour of the two the collector sends, and the hour before it. */
+function hours(values: number[] | undefined): { last: number[]; lastTotal: number; earlierTotal: number } {
+  const all = values ?? []
+  const half = Math.floor(all.length / 2)
+  const sum = (list: number[]) => list.reduce((total, n) => total + n, 0)
+  return { last: all.slice(half), lastTotal: sum(all.slice(half)), earlierTotal: sum(all.slice(0, half)) }
+}
+
+/** Errors worth a look now: ones not seen before today, or clearly more this hour than the hour before. */
+function errorNote(server: Server): string {
+  if (server.newErrors24h > 0) return `${count(server.newErrors24h)} new`
+  const { lastTotal, earlierTotal } = hours(server.recent?.errors)
+  return lastTotal > 0 && lastTotal > earlierTotal * 1.5 ? 'rising' : ''
+}
 
 const VIEW_KEY = 'bxmonitor.serversView'
 
@@ -56,6 +74,7 @@ export default function ServersPage() {
   const environment = params.get('env') ?? ''
   const tag = params.get('tag') ?? ''
   const search = params.get('q') ?? ''
+  const state = STATES.find((name) => name === params.get('state')) ?? ''
   const sort: SortName = Object.hasOwn(SORTS, params.get('sort') ?? '') ? (params.get('sort') as SortName) : 'status'
 
   if (servers.isPending) {
@@ -91,6 +110,7 @@ export default function ServersPage() {
   const shown = all
     .filter(
       (s) =>
+        (!state || s.state === state) &&
         (!environment || s.environment === environment) &&
         (!tag || s.tags.includes(tag)) &&
         (!needle || s.name.toLowerCase().includes(needle) || s.host.toLowerCase().includes(needle)),
@@ -98,7 +118,7 @@ export default function ServersPage() {
     .sort((a, b) => SORTS[sort].compare(a, b) || a.name.localeCompare(b.name))
   const tally = (state: Server['state']) => all.filter((s) => s.state === state).length
 
-  function setFilter(key: 'env' | 'tag' | 'q' | 'sort', value: string) {
+  function setFilter(key: 'env' | 'tag' | 'q' | 'sort' | 'state', value: string) {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
     else next.delete(key)
@@ -118,9 +138,20 @@ export default function ServersPage() {
     <>
       <div className="page-head">
         <h1>Servers</h1>
-        <p className="tally">
-          {tally('online')} online · {tally('stale')} stale · {tally('lost')} lost · {tally('stopped')} stopped
-        </p>
+        <div className="tally tally-filter" role="group" aria-label="Filter by state">
+          {STATES.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className={`tally-button tally-${name}`}
+              aria-pressed={state === name}
+              disabled={tally(name) === 0 && state !== name}
+              onClick={() => setFilter('state', state === name ? '' : name)}
+            >
+              <strong>{tally(name)}</strong> {name}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="filters">
@@ -205,29 +236,43 @@ function ErrorsLink({ server }: { server: Server }) {
   if (server.errors24h === 0) return <>0</>
   const dropped = server.droppedErrors24h
   const listed = server.errors24h - dropped
+  const note = errorNote(server)
+  const tone = note ? 'has-errors' : 'some-errors'
+  const badge = note && <span className="error-note">{note}</span>
   // the agent counts the errors it had no room to send; there is nothing to list for those
   const droppedNote = dropped > 0 ? `${plural(dropped, 'error')} dropped by the agent before sending` : ''
   if (listed <= 0) {
     return (
-      <span className="has-errors" title={`${droppedNote}: counted, but there is nothing to show for them`}>
+      <span className={tone} title={`${droppedNote}: counted, but there is nothing to show for them`}>
         {count(server.errors24h)}
+        {badge}
       </span>
     )
   }
   return (
     <Link
-      className="has-errors"
+      className={tone}
       to={`/errors?server=${server.id}&window=24h&state=all`}
       title={`See this server’s errors from the last 24 hours${droppedNote ? ` (not listed: ${droppedNote})` : ''}`}
     >
       {count(server.errors24h)}
+      {badge}
     </Link>
   )
+}
+
+/** What stands where uptime would for a server that isn't talking: how long it has been gone. */
+function Absence({ server, now }: { server: Server; now: number }) {
+  if (server.state === 'stopped' && server.stoppedAt !== undefined) {
+    return <>stopped {ago(now - server.stoppedAt)}</>
+  }
+  return <>down {duration((now - server.lastSeenAt) / 1000)}</>
 }
 
 function ServerCard({ server, now }: { server: Server; now: number }) {
   const talking = isTalking(server)
   const uptime = uptimeOf(server, now)
+  const requests = hours(server.recent?.requests)
   return (
     <article className={`card server-card state-${server.state}`}>
       <div className="server-card-head">
@@ -247,15 +292,32 @@ function ServerCard({ server, now }: { server: Server; now: number }) {
         ))}
       </div>
       <HeapBar used={server.latest.heapUsed} max={server.latest.heapMax} last={!talking} />
+      <div className="card-trend">
+        <span>Requests, last hour</span>
+        <MiniTrend values={requests.last} label={`${plural(requests.lastTotal, 'request')} in the last hour`} dim={!talking} />
+        <span className="card-trend-total">{count(requests.lastTotal)}</span>
+      </div>
       <dl className="facts">
         <div>
           <dt>Last seen</dt>
-          <dd>{ago(now - server.lastSeenAt)}</dd>
+          <dd>{talking ? ago(now - server.lastSeenAt) : clockTime(server.lastSeenAt, now - server.lastSeenAt > 43_200_000)}</dd>
         </div>
-        <div>
-          <dt>{talking ? 'Uptime' : 'Uptime, last'}</dt>
-          <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
-        </div>
+        {talking ? (
+          <div>
+            <dt>Uptime</dt>
+            <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
+          </div>
+        ) : server.state === 'stopped' && server.stoppedAt !== undefined ? (
+          <div>
+            <dt>Stopped</dt>
+            <dd>{ago(now - server.stoppedAt)}</dd>
+          </div>
+        ) : (
+          <div>
+            <dt>Down for</dt>
+            <dd>{duration((now - server.lastSeenAt) / 1000)}</dd>
+          </div>
+        )}
         <div>
           <dt>Errors, 24 h</dt>
           <dd>
@@ -315,7 +377,7 @@ function ServerTable({ servers, now }: { servers: Server[]; now: number }) {
                 <td className={dim}>{server.latest.cpuLoad === undefined ? '—' : percent(server.latest.cpuLoad)}</td>
                 <td className={dim}>{server.latest.p95Ms === undefined ? '—' : millis(server.latest.p95Ms)}</td>
                 <td className="nowrap">{ago(now - server.lastSeenAt)}</td>
-                <td className={dim}>{uptime === undefined ? '—' : duration(uptime)}</td>
+                <td className={dim}>{!talking ? <Absence server={server} now={now} /> : uptime === undefined ? '—' : duration(uptime)}</td>
                 <td className="num">
                   <ErrorsLink server={server} />
                 </td>

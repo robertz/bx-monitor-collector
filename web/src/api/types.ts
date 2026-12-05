@@ -43,11 +43,16 @@ export interface Server {
   /** Errors reported in the last 24 hours, including those the agent dropped without sending. */
   errors24h: number
   droppedErrors24h: number
+  /** Open errors first seen in the last 24 hours. */
+  newErrors24h: number
+  /** Requests and errors per bar over the span `ServerList.recent` gives, oldest first. */
+  recent?: { requests: number[]; errors: number[] }
   latest: LatestNumbers
 }
 
 export interface ServerList {
   now: number
+  recent: { from: number; barMs: number }
   servers: Server[]
 }
 
@@ -66,6 +71,8 @@ export interface SeriesPoint {
   requestCount?: number
   cpuLoad?: number
   threadCount?: number
+  nonHeapUsed?: number
+  requestErrorCount?: number
   errors: number
 }
 

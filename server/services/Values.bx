@@ -68,6 +68,14 @@ class {
 		return arguments.source
 	}
 
+	static array function zeros( required numeric length ) {
+		var filled = []
+		for ( var i = 1; i <= arguments.length; i++ ) {
+			filled.append( 0 )
+		}
+		return filled
+	}
+
 	static function stringOrNull( any value ) {
 		if ( isNull( arguments.value ) || !len( arguments.value ) ) {
 			return javacast( "null", "" )

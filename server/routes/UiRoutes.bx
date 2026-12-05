@@ -24,6 +24,7 @@ class {
 			"7d"  : { ms: 604800000, barMs: 21600000 },
 			"30d" : { ms: 2592000000, barMs: 86400000 }
 		}
+		RECENT        = { barMs: 300000, bars: 24 }
 		ERROR_ACTIONS = [ "resolve", "reopen", "mute", "unmute" ]
 	}
 
@@ -90,9 +91,19 @@ class {
 			var now    = clock.now()
 			var counts  = heartbeats.errorCountsSince( now - static.DAY_MS )
 			var dropped = heartbeats.droppedCountsSince( now - static.DAY_MS )
+			var fresh   = errors.newCountsSince( now - static.DAY_MS )
+			// two hours of 5-minute bars, ending at the 5 minutes now is in: the last hour to draw, the one before to compare it with
+			var from    = now - now % static.RECENT.barMs + static.RECENT.barMs - static.RECENT.barMs * static.RECENT.bars
+			var recent  = heartbeats.recent( from, static.RECENT.barMs, static.RECENT.bars )
 			res.json( {
 				now     : now,
-				servers : servers.list().map( ( row ) => ServerStore::view( row, now, counts[ row.Id ] ?: 0, dropped[ row.Id ] ?: 0 ) )
+				recent  : { from: from, barMs: static.RECENT.barMs },
+				servers : servers.list().map( ( row ) => {
+					var view = ServerStore::view( row, now, counts[ row.Id ] ?: 0, dropped[ row.Id ] ?: 0 )
+					view.newErrors24h = fresh[ row.Id ] ?: 0
+					view.recent       = recent[ row.Id ] ?: { requests: Values::zeros( static.RECENT.bars ), errors: Values::zeros( static.RECENT.bars ) }
+					return view
+				} )
 			} )
 		} )
 

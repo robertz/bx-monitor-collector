@@ -3,7 +3,9 @@ import { useEffect } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { logout, setUnauthorizedHandler } from './api/client'
 import { sessionKey, useServers, useSession } from './api/hooks'
+import Freshness from './components/Freshness'
 import { useTabStatus } from './lib/tabStatus'
+import { useTheme } from './lib/theme'
 import type { Session } from './api/types'
 import ErrorsPage from './pages/ErrorsPage'
 import LoginPage from './pages/LoginPage'
@@ -13,6 +15,7 @@ import ServersPage from './pages/ServersPage'
 export default function App() {
   const queryClient = useQueryClient()
   const session = useSession()
+  const [theme, nextTheme] = useTheme()
 
   useEffect(() => {
     // a 401 from anywhere: the session ended, so show the login screen
@@ -58,6 +61,10 @@ export default function App() {
           <NavLink to="/errors">Errors</NavLink>
         </nav>
         <span className="topbar-user">
+          <Freshness />
+          <button type="button" className="button quiet" onClick={nextTheme} title="Switch between the system’s, light and dark">
+            Theme: {theme}
+          </button>
           {session.data.user}
           <button type="button" className="button quiet" onClick={signOut}>
             Log out

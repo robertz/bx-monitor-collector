@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useErrorGroup, useErrorGroups, useSetErrorState } from '../api/hooks'
-import type { ErrorAction, ErrorFilters, ErrorGroup, ErrorList, ErrorState, ErrorWindow } from '../api/types'
+import type { ErrorAction, ErrorFilters, ErrorGroup, ErrorList, ErrorSample, ErrorState, ErrorWindow } from '../api/types'
 import TrendBars from '../components/TrendBars'
 import { useCollectorNow } from '../lib/clock'
 import { ago, count, dateTime, plural } from '../lib/format'
@@ -11,9 +11,10 @@ const WINDOWS: { value: ErrorWindow; label: string }[] = [
   { value: '24h', label: 'Last 24 hours' },
   { value: '7d', label: 'Last 7 days' },
   { value: '30d', label: 'Last 30 days' },
-  { value: 'all', label: 'All kept' },
+  { value: 'all', label: 'Any time' },
 ]
-const WINDOW_WORDS: Record<ErrorWindow, string> = { '1h': 'in the last hour', '24h': 'in 24 h', '7d': 'in 7 days', '30d': 'in 30 days', all: 'kept' }
+const WINDOW_WORDS: Record<ErrorWindow, string> = { '1h': 'in the last hour', '24h': 'in 24 h', '7d': 'in 7 days', '30d': 'in 30 days', all: 'in total' }
+const TOTAL_HINT = 'Every occurrence counted since this error was first seen'
 const STATES: { value: ErrorState; label: string }[] = [
   { value: 'open', label: 'Open' },
   { value: 'resolved', label: 'Resolved' },
@@ -72,6 +73,9 @@ export default function ErrorsPage() {
   const combine = params.get('split') !== '1'
   const open = params.get('open') ?? ''
 
+  const linkedTo = useRef(open)
+  const arrived = useRef(false)
+
   const groups = useErrorGroups(filters)
   const now = useCollectorNow(groups.data?.now, groups.dataUpdatedAt)
   const change = useSetErrorState()
@@ -95,6 +99,13 @@ export default function ErrorsPage() {
   }
 
   const entries = entriesOf(groups.data.groups, combine)
+  // a link to one error: bring it into view once, when the page first shows it
+  const scrollToLinked = (node: HTMLLIElement | null) => {
+    if (node && !arrived.current) {
+      arrived.current = true
+      if (linkedTo.current) node.scrollIntoView({ block: 'start' })
+    }
+  }
   const filtered = Boolean(filters.server || filters.environment || filters.type || filters.q || filters.window !== 'all')
   const total = entries.reduce((sum, e) => sum + (filters.window === 'all' ? e.count : e.rangeCount), 0)
 
@@ -104,7 +115,7 @@ export default function ErrorsPage() {
         <h1>Errors</h1>
         <p className="tally">
           {plural(entries.length, 'error')}, {plural(total, 'occurrence')}
-          {filters.window === 'all' ? ' kept' : ` ${WINDOW_WORDS[filters.window]}`}
+          {` ${WINDOW_WORDS[filters.window]}`}
         </p>
       </div>
 
@@ -130,7 +141,7 @@ export default function ErrorsPage() {
           {entries.map((entry) => {
             const isOpen = entry.members.some((m) => m.id === open)
             return (
-              <li key={entry.key} className="card error-group">
+              <li key={entry.key} className="card error-group" ref={isOpen ? scrollToLinked : undefined}>
                 <ErrorRow
                   entry={entry}
                   now={now}
@@ -278,12 +289,17 @@ function ErrorRow({ entry, now, list, seen, open, busy, onToggle, onAction }: Ro
           <span className="error-count">
             {seen === 'all' ? (
               <>
-                <strong>{count(entry.count)}</strong> <span className="muted">kept</span>
+                <strong>{count(entry.count)}</strong> <span className="muted">in total</span>
               </>
             ) : (
               <>
                 <strong>{count(entry.rangeCount)}</strong> <span className="muted">{WINDOW_WORDS[seen]}</span>
-                {entry.count !== entry.rangeCount && <span className="muted"> · {count(entry.count)} kept</span>}
+                {entry.count !== entry.rangeCount && (
+                  <span className="muted" title={TOTAL_HINT}>
+                    {' '}
+                    · {count(entry.count)} in total
+                  </span>
+                )}
               </>
             )}
           </span>
@@ -309,6 +325,7 @@ function ErrorRow({ entry, now, list, seen, open, busy, onToggle, onAction }: Ro
         {!muted && resolved && <span className="tag">resolved</span>}
         <span className="muted">first seen {dateTime(entry.firstSeenAt)}</span>
         <span className="error-actions">
+          <CopyButton text={`${window.location.origin}/errors?state=all&open=${entry.members[0].id}`} label="Copy link" />
           {muted ? (
             <button type="button" className="button quiet" disabled={busy} onClick={() => onAction('unmute')}>
               Unmute
@@ -346,7 +363,7 @@ function Samples({ group, titled }: { group: ErrorGroup; titled: boolean }) {
   const detail = useErrorGroup(group.id)
   const heading = titled && (
     <h3 className="samples-server">
-      <Link to={`/servers/${group.serverId}`}>{group.serverName}</Link> <span className="muted">{plural(group.count, 'occurrence')} kept</span>
+      <Link to={`/servers/${group.serverId}`}>{group.serverName}</Link> <span className="muted">{plural(group.count, 'occurrence')}</span>
     </h3>
   )
   if (detail.isPending) {
@@ -366,50 +383,133 @@ function Samples({ group, titled }: { group: ErrorGroup; titled: boolean }) {
     )
   }
   const samples = detail.data.samples
+  const batches = batchesOf(samples)
   return (
     <section className="samples-of">
       {heading}
       {samples.length === 0 && <p className="muted">The samples for this error are past retention; the count remains.</p>}
       {samples.length > 0 && (
         <p className="muted">
-          The newest {samples.length} of {plural(detail.data.count, 'occurrence')}.
+          {samples.length < detail.data.count
+            ? `${plural(detail.data.count, 'occurrence')}. The newest ${samples.length} keep their stack trace and context:`
+            : `${plural(detail.data.count, 'occurrence')}, each with its stack trace and context:`}
         </p>
       )}
-      {samples.map((sample) => {
-        const context = Object.entries(sample.context)
-        // a trace usually opens with the message: don't say it twice
-        const repeated = sample.stackTrace.split('\n', 1)[0].includes(sample.message)
-        return (
-          <article key={sample.id} className="sample">
-            <h3>{dateTime(sample.occurredAt)}</h3>
-            {!repeated && <p>{sample.message}</p>}
-            {sample.detail && <p className="muted">{sample.detail}</p>}
-            {context.length > 0 && (
-              <dl className="kv context">
-                {context.map(([key, value]) => (
-                  <div key={key}>
-                    <dt>{key}</dt>
-                    <dd className="mono">{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            {sample.stackTrace ? (
-              <div className="trace">
-                <CopyButton text={sample.stackTrace} />
-                <pre tabIndex={0}>{sample.stackTrace}</pre>
-              </div>
-            ) : (
-              <p className="muted">No stack trace.</p>
-            )}
-          </article>
-        )
-      })}
+      {batches.map((batch) => (
+        <SampleBatch key={batch.samples[0].id} batch={batch} />
+      ))}
     </section>
   )
 }
 
-function CopyButton({ text }: { text: string }) {
+/** Samples that say the same thing: one trace, and under it when each happened and whatever differed. */
+interface Batch {
+  samples: ErrorSample[]
+  /** Context every sample in the batch shares. */
+  shared: [string, string][]
+  /** Context keys whose value differs between them. */
+  varying: string[]
+}
+
+function contextOf(sample: ErrorSample): Map<string, string> {
+  const entries = Object.entries(sample.context).map(([key, value]): [string, string] => [key, typeof value === 'string' ? value : JSON.stringify(value)])
+  const route = entries.find(([key]) => key === 'route')?.[1] ?? ''
+  // "GET /api/search" already names the method
+  return new Map(entries.filter(([key, value]) => !(key === 'method' && route.startsWith(`${value} `))))
+}
+
+function batchesOf(samples: ErrorSample[]): Batch[] {
+  const bySame = new Map<string, ErrorSample[]>()
+  for (const sample of samples) {
+    const same = JSON.stringify([sample.message, sample.detail, sample.stackTrace])
+    bySame.set(same, [...(bySame.get(same) ?? []), sample])
+  }
+  return [...bySame.values()].map((members) => {
+    const contexts = members.map(contextOf)
+    const keys = [...new Set(contexts.flatMap((c) => [...c.keys()]))]
+    const isShared = (key: string) => contexts.every((c) => c.get(key) === contexts[0].get(key))
+    return {
+      samples: members,
+      shared: keys.filter(isShared).map((key): [string, string] => [key, contexts[0].get(key) ?? '']),
+      varying: keys.filter((key) => !isShared(key)),
+    }
+  })
+}
+
+function SampleBatch({ batch }: { batch: Batch }) {
+  const [first] = batch.samples
+  const many = batch.samples.length > 1
+  // a trace usually opens with the message: don't say it twice
+  const repeated = first.stackTrace.split('\n', 1)[0].includes(first.message)
+  return (
+    <article className="sample">
+      <h3>{many ? `${batch.samples.length} identical occurrences, newest ${dateTime(first.occurredAt)}` : dateTime(first.occurredAt)}</h3>
+      {!repeated && <p>{first.message}</p>}
+      {first.detail && <p className="muted">{first.detail}</p>}
+      {batch.shared.length > 0 && (
+        <dl className="kv context">
+          {batch.shared.map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd className="mono">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {first.stackTrace ? (
+        <div className="trace">
+          <CopyButton text={first.stackTrace} className="copy" />
+          <pre tabIndex={0}>{first.stackTrace}</pre>
+        </div>
+      ) : (
+        <p className="muted">No stack trace.</p>
+      )}
+      {many && batch.varying.length === 0 && (
+        <p className="sample-times muted">
+          <span>At</span>
+          {batch.samples.map((sample) => (
+            <time key={sample.id} dateTime={new Date(sample.occurredAt).toISOString()}>
+              {dateTime(sample.occurredAt)}
+            </time>
+          ))}
+        </p>
+      )}
+      {batch.varying.length > 0 && (
+        <div className="sample-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">When</th>
+                {batch.varying.map((key) => (
+                  <th key={key} scope="col">
+                    {key}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {batch.samples.map((sample) => {
+                const context = contextOf(sample)
+                return (
+                  <tr key={sample.id}>
+                    <td className="nowrap">{dateTime(sample.occurredAt)}</td>
+                    {batch.varying.map((key) => (
+                      <td key={key} className="mono">
+                        {context.get(key) ?? <span className="muted">—</span>}
+                      </td>
+                    ))}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </article>
+  )
+}
+
+function CopyButton({ text, label = 'Copy', className = '' }: { text: string; label?: string; className?: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   useEffect(() => {
     if (state === 'idle') return
@@ -417,8 +517,8 @@ function CopyButton({ text }: { text: string }) {
     return () => clearTimeout(timer)
   }, [state])
   return (
-    <button type="button" className="button quiet copy" onClick={() => copyText(text).then((ok) => setState(ok ? 'copied' : 'failed'))}>
-      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Couldn’t copy' : 'Copy'}</span>
+    <button type="button" className={`button quiet ${className}`} onClick={() => copyText(text).then((ok) => setState(ok ? 'copied' : 'failed'))}>
+      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Couldn’t copy' : label}</span>
     </button>
   )
 }

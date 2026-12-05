@@ -105,7 +105,8 @@ function heartbeat( required struct agent ) {
 	}
 	var errors = []
 	if ( a.role == "degraded" || between( 1, 12 ) == 1 ) {
-		var e = SAMPLE_ERRORS[ between( 1, SAMPLE_ERRORS.len() ) ]
+		var e     = SAMPLE_ERRORS[ between( 1, SAMPLE_ERRORS.len() ) ]
+		var route = ROUTES[ between( 1, ROUTES.len() ) ]
 		errors.append( {
 			occurredAt  : isoNow(),
 			fingerprint : lcase( hash( e.type & e.frames.toList( "|" ), "SHA-1" ) ),
@@ -113,7 +114,7 @@ function heartbeat( required struct agent ) {
 			message     : e.message,
 			detail      : "",
 			stackTrace  : e.type & ": " & e.message & char( 10 ) & e.frames.map( ( f ) => "	at " & f ).toList( char( 10 ) ),
-			context     : { route: ROUTES[ between( 1, ROUTES.len() ) ], method: "GET" }
+			context     : { route: route, method: listFirst( route, " " ) }
 		} )
 	}
 	a.beats++

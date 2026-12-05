@@ -4,7 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { ApiError } from './api/client'
 import App from './App'
+import { applyTheme } from './lib/theme'
 import './index.css'
+
+applyTheme()
 
 const queryClient = new QueryClient({
   defaultOptions: {

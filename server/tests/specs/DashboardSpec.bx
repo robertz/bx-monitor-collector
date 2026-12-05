@@ -1,3 +1,4 @@
+import services.Values;
 import tests.helpers.TestSupport;
 
 class extends="testbox.system.BaseSpec" {
@@ -90,6 +91,15 @@ class extends="testbox.system.BaseSpec" {
 				expect( s.latest.heapMax ).toBe( 1073741824 )
 				expect( s.lastSeenAt ).toBe( TestSupport::T0 )
 				expect( s.errors24h ).toBe( 1 )
+				// one open error first seen today; and the last two hours in 5-minute bars, the newest last
+				expect( s.newErrors24h ).toBe( 1 )
+				expect( list.servers[ 1 ].newErrors24h ).toBe( 0 )
+				expect( list.recent.barMs ).toBe( 300000 )
+				expect( s.recent.requests.len() ).toBe( 24 )
+				expect( s.recent.requests[ 24 ] ).toBe( 120 )
+				expect( s.recent.errors[ 24 ] ).toBe( 1 )
+				expect( s.recent.requests[ 23 ] ).toBe( 0 )
+				expect( list.servers[ 1 ].recent.requests ).toBe( Values::zeros( 24 ) )
 			} )
 
 			it( "shows a server's runtime, checks, series, top routes and error groups", () => {
@@ -111,6 +121,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( detail.series.len() ).toBe( 2 )
 				expect( detail.series[ 1 ].requestCount ).toBe( 240 )
 				expect( detail.series[ 1 ].p95Ms ).toBe( 61.5 )
+				expect( detail.series[ 1 ].requestErrorCount ).toBe( 4 )
+				expect( detail.series[ 1 ].nonHeapUsed ).toBe( 94371840 )
 				expect( detail.series[ 2 ].requestCount ).toBe( 120 )
 				expect( detail.topRoutes[ 1 ].route ).toBe( "GET /api/feeds/:id" )
 				expect( detail.topRoutes[ 1 ].count ).toBe( 300 )

@@ -31,8 +31,9 @@
   color-scheme: light;
 }
 
+/* dark: the system's choice unless the Theme button says light, or the button saying dark */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #111418;
     --surface: #1a1e24;
     --text: #e8eaee;
@@ -59,6 +60,34 @@
     --idle-solid: #7c8492;
     color-scheme: dark;
   }
+}
+
+:root[data-theme='dark'] {
+  --bg: #111418;
+  --surface: #1a1e24;
+  --text: #e8eaee;
+  --text-2: #b3b9c4;
+  --text-3: #98a0ad;
+  --line: #2a2f38;
+  --line-strong: #3a414c;
+  --field-border: #6f7785;
+  --hover: #232830;
+  --accent: #8ab4ff;
+  --accent-text: #0b1220;
+
+  --ok: #6fdc9c;
+  --ok-tint: #143524;
+  --ok-solid: #34c773;
+  --warn: #f5c25b;
+  --warn-tint: #3a2c0c;
+  --warn-solid: #e5a422;
+  --bad: #ff9a92;
+  --bad-tint: #43191a;
+  --bad-solid: #ef5a50;
+  --idle: #b3b9c4;
+  --idle-tint: #2a2f38;
+  --idle-solid: #7c8492;
+  color-scheme: dark;
 }
 
 *,
@@ -1124,7 +1153,201 @@ line.spark-dot {
   font-size: 0.9rem;
 }
 
+/* ── Later additions ───────────────────────────────────────────────────── */
+
+.freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.freshness-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--ok-solid);
+}
+
+.freshness-late {
+  color: var(--warn);
+  background: var(--warn-tint);
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.freshness-late .freshness-dot {
+  background: var(--warn-solid);
+}
+
+.tally-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tally-button {
+  font: inherit;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0.1rem 0.65rem;
+  cursor: pointer;
+}
+
+.tally-button strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.tally-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.tally-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.tally-button[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.tally-button[aria-pressed='true'] strong {
+  color: inherit;
+}
+
+.tally-stale:not([aria-pressed='true']):not(:disabled) strong {
+  color: var(--warn);
+}
+
+.tally-lost:not([aria-pressed='true']):not(:disabled) strong {
+  color: var(--bad);
+}
+
+.card-trend {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+
+.card-trend-total {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mini {
+  display: block;
+  width: 100%;
+  height: 24px;
+}
+
+.mini-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+
+.mini-area {
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.mini-dim .mini-line {
+  stroke: var(--idle-solid);
+}
+
+.mini-dim .mini-area {
+  fill: var(--idle-tint);
+}
+
+/* errors that aren't new or rising: still a link, not an alarm */
+.some-errors {
+  color: inherit;
+}
+
+a.some-errors {
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--line-strong);
+}
+
+.error-note {
+  display: inline-block;
+  margin-left: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 650;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--bad-tint);
+  color: var(--bad);
+  white-space: nowrap;
+}
+
+.kv-wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: 0.4rem 2rem;
+}
+
+.kv-wide > div {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0 1rem;
+}
+
+/* collapsed, an error is one line: the whole message is in the opened view */
+.error-summary[aria-expanded='false'] .error-main {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sample-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.9rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sample-table {
+  overflow-x: auto;
+  font-size: 0.9rem;
+}
+
+.sample-table table {
+  width: auto;
+}
+
+.sample-table th,
+.sample-table td {
+  padding-right: 2rem;
+}
+
+.sample + .sample {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
 @media (max-width: 560px) {
+  .freshness:not(.freshness-late) {
+    display: none;
+  }
+  .kv-wide > div {
+    grid-template-columns: 1fr;
+  }
   .topbar {
     gap: 0 1rem;
   }
