@@ -827,6 +827,12 @@ td:last-child {
   overflow-wrap: normal;
 }
 
+.check-detail-narrow {
+  display: none;
+  margin: 0 0 0.4rem;
+  color: var(--text-2);
+}
+
 .route-cell:first-child {
   min-width: 10rem;
 }
@@ -1534,6 +1540,36 @@ a.some-errors {
   }
   .error-actions {
     margin-left: 0;
+  }
+  /* collapsed on a phone: the type on a line of its own, then two lines of the message */
+  .error-summary[aria-expanded='false'] .error-main {
+    white-space: normal;
+  }
+  .error-summary[aria-expanded='false'] .error-type {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  .error-summary[aria-expanded='false'] .error-message {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    margin-top: 0.2rem;
+  }
+  .error-ago {
+    min-width: 0;
+    text-align: left;
+  }
+  /* a check's detail gets a line of its own under the row */
+  .check-detail-wide {
+    display: none;
+  }
+  .check-detail-narrow {
+    display: block;
   }
   .search {
     width: 100%;

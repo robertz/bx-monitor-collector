@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { useRemoveServer, useServer } from '../api/hooks'
@@ -244,13 +244,22 @@ export default function ServerDetailPage() {
                 <th scope="col" className="num">
                   Latency
                 </th>
-                <th scope="col">Detail</th>
+                <th scope="col" className="check-detail-wide">
+                  Detail
+                </th>
               </tr>
             </thead>
             {checks.map((check) => (
               <tbody key={check.name} className="check-rows">
                 <tr>
-                  <td className="mono">{check.name}</td>
+                  <td className="mono check-name">
+                    {check.name.split(/(?<=[:._/-])/).map((part, i) => (
+                      <Fragment key={i}>
+                        {i > 0 && <wbr />}
+                        {part}
+                      </Fragment>
+                    ))}
+                  </td>
                   <td>
                     <span className={`pill pill-${check.status === 'ok' ? 'online' : check.status}`}>
                       <span className="pill-dot" aria-hidden="true" />
@@ -258,10 +267,11 @@ export default function ServerDetailPage() {
                     </span>
                   </td>
                   <td className="num">{check.latencyMs === undefined ? '—' : millis(check.latencyMs)}</td>
-                  <td>{check.detail || <span className="muted">—</span>}</td>
+                  <td className="check-detail-wide">{check.detail || <span className="muted">—</span>}</td>
                 </tr>
                 <tr>
                   <td colSpan={4}>
+                    {check.detail && <p className="check-detail-narrow">{check.detail}</p>}
                     <StatusStrip
                       label={`${check.name} over the last ${rangeLabel}`}
                       from={span.from}

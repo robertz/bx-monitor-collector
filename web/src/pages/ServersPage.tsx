@@ -431,7 +431,7 @@ function ServerTable({ servers, now }: { servers: Server[]; now: number }) {
                 <td>
                   <StatusPill state={server.state} reported={server.reportedStatus} />
                 </td>
-                <td>{server.environment || <span className="muted">—</span>}</td>
+                <td className="nowrap">{server.environment || <span className="muted">—</span>}</td>
                 <td className={dim}>{heap < 0 ? '—' : percent(heap)}</td>
                 <td className={dim}>{server.latest.cpuLoad === undefined ? '—' : percent(server.latest.cpuLoad)}</td>
                 <td className={dim}>{server.latest.p95Ms === undefined ? '—' : millis(server.latest.p95Ms)}</td>
