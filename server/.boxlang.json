@@ -6,7 +6,8 @@
 				"apiKey": "${env.BX_MONITOR_KEY}",
 				"serverName": "${env.BX_MONITOR_NAME:bx-monitor-collector}",
 				"environment": "${env.BX_MONITOR_ENVIRONMENT:production}",
-				"tags": [ "collector" ]
+				"tags": [ "collector" ],
+				"ignoreRoutes": [ "GET /api/ui/stream" ]
 			}
 		}
 	}
