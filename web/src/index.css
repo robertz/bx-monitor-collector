@@ -1585,6 +1585,19 @@ a.some-errors {
   font-weight: 600;
 }
 
+.site-table td {
+  white-space: nowrap;
+}
+
+.site-table .site-servers {
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.site-servers a {
+  white-space: nowrap;
+}
+
 .site-table tbody tr:last-child th {
   border-bottom: 0;
 }

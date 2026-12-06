@@ -136,7 +136,7 @@ function SiteRow({ site, now }: { site: ApiKey; now: number }) {
       <td>
         <code>{site.prefix}…</code>
       </td>
-      <td>{site.servers.length === 0 ? <span className="muted">none yet</span> : <ServerLinks servers={site.servers} />}</td>
+      <td className="site-servers">{site.servers.length === 0 ? <span className="muted">none yet</span> : <ServerLinks servers={site.servers} />}</td>
       <td>
         {revoked ? (
           <span className="muted">revoked {ago(now - site.revokedAt!)}</span>
