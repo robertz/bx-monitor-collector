@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useErrorGroup, useErrorGroups, useSetErrorState } from '../api/hooks'
+import ErrorType from '../components/ErrorType'
 import type { ErrorAction, ErrorFilters, ErrorGroup, ErrorList, ErrorSample, ErrorState, ErrorWindow } from '../api/types'
 import CopyButton from '../components/CopyButton'
 import TrendBars from '../components/TrendBars'
@@ -286,7 +287,7 @@ function ErrorRow({ entry, now, list, seen, open, busy, onToggle, onAction }: Ro
           {open ? '▾' : '▸'}
         </span>
         <span className="error-main">
-          <span className="error-type">{entry.type || 'error'}</span>
+          <ErrorType type={entry.type} />
           <span className="error-message">{entry.message}</span>
         </span>
         <span className="error-meta">

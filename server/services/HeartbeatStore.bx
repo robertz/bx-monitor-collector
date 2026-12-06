@@ -15,8 +15,9 @@ class {
 		var b = arguments.beat
 		return variables.db.execute(
 			"INSERT INTO Heartbeats ( ServerId, ReceivedAt, Status, UptimeSec, HeapUsed, HeapMax, NonHeapUsed, ThreadCount, CpuLoad,
-				RequestCount, RequestErrorCount, P50Ms, P95Ms, Checks, Routes, ReportedErrorCount, DroppedErrors )
-			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+				RequestCount, RequestErrorCount, P50Ms, P95Ms, Checks, Routes, ReportedErrorCount, DroppedErrors,
+				GcCount, GcTimeMs, InFlightCount, InFlightOldestMs, InFlightOldestRoute, DbCount, DbMs, QueryCount, QueryMs, QueryP95Ms, Extras )
+			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
 			[
 				arguments.serverId,
 				arguments.now,
@@ -34,7 +35,18 @@ class {
 				jsonSerialize( b.checks ),
 				jsonSerialize( b.routes ),
 				b.reportedErrorCount,
-				b.droppedErrors
+				b.droppedErrors,
+				Values::nullable( b.gcCount ?: "", "bigint" ),
+				Values::nullable( b.gcTimeMs ?: "", "double" ),
+				Values::nullable( b.inFlightCount ?: "", "bigint" ),
+				Values::nullable( b.inFlightOldestMs ?: "", "double" ),
+				Values::nullable( b.inFlightOldestRoute ?: "" ),
+				Values::nullable( b.dbCount ?: "", "bigint" ),
+				Values::nullable( b.dbMs ?: "", "double" ),
+				Values::nullable( b.queryCount ?: "", "bigint" ),
+				Values::nullable( b.queryMs ?: "", "double" ),
+				Values::nullable( b.queryP95Ms ?: "", "double" ),
+				Values::nullable( ( b.extras ?: {} ).isEmpty() ? "" : jsonSerialize( b.extras ) )
 			]
 		).generatedKey
 	}
@@ -80,7 +92,8 @@ class {
 		return variables.db.rows(
 			"SELECT ( ReceivedAt - ReceivedAt % #size# ) AS Bucket, AVG( HeapUsed ) AS HeapUsed, MAX( HeapMax ) AS HeapMax,
 				MAX( P95Ms ) AS P95Ms, SUM( RequestCount ) AS RequestCount, AVG( CpuLoad ) AS CpuLoad, AVG( ThreadCount ) AS ThreadCount,
-				SUM( ReportedErrorCount + DroppedErrors ) AS Errors, AVG( NonHeapUsed ) AS NonHeapUsed, SUM( RequestErrorCount ) AS RequestErrorCount
+				SUM( ReportedErrorCount + DroppedErrors ) AS Errors, AVG( NonHeapUsed ) AS NonHeapUsed, SUM( RequestErrorCount ) AS RequestErrorCount,
+				SUM( GcCount ) AS GcCount, SUM( GcTimeMs ) AS GcTimeMs, MAX( InFlightCount ) AS InFlight, SUM( QueryCount ) AS QueryCount, SUM( QueryMs ) AS QueryMs
 			FROM Heartbeats WHERE ServerId = ? AND ReceivedAt >= ?
 			GROUP BY ( ReceivedAt - ReceivedAt % #size# ) ORDER BY Bucket",
 			[ arguments.serverId, arguments.since ]
@@ -95,6 +108,11 @@ class {
 				threadCount  : Values::numberOrNull( r.ThreadCount ?: "" ),
 				nonHeapUsed  : Values::numberOrNull( r.NonHeapUsed ?: "" ),
 				requestErrorCount : Values::numberOrNull( r.RequestErrorCount ?: "" ),
+				gcCount      : Values::numberOrNull( r.GcCount ?: "" ),
+				gcTimeMs     : Values::numberOrNull( r.GcTimeMs ?: "" ),
+				inFlight     : Values::numberOrNull( r.InFlight ?: "" ),
+				queryCount   : Values::numberOrNull( r.QueryCount ?: "" ),
+				queryMs      : Values::numberOrNull( r.QueryMs ?: "" ),
 				errors       : int( r.Errors )
 			} )
 		} )
@@ -178,7 +196,7 @@ class {
 		} )
 	}
 
-	/** The busiest routes since a time, from the per-route numbers in each heartbeat. */
+	/** The busiest routes since a time, from the per-route numbers in each heartbeat. dbCount and dbMs are there for a route whose agent sent them. */
 	array function topRoutes( required string serverId, required numeric since, numeric limit = 25 ) {
 		var totals = [:]
 		variables.db.rows(
@@ -199,10 +217,78 @@ class {
 				if ( len( p95 ) && p95 > totals[ name ].p95Ms ) {
 					totals[ name ].p95Ms = p95
 				}
+				for ( var extra in [ "dbCount", "dbMs" ] ) {
+					var spent = Values::amount( entry, extra )
+					if ( len( spent ) ) {
+						totals[ name ][ extra ] = ( totals[ name ][ extra ] ?: 0 ) + spent
+					}
+				}
 			}
 		} )
 		var sorted = totals.valueArray().sort( ( a, b ) => b.count - a.count )
 		return sorted.len() > arguments.limit ? sorted.slice( 1, arguments.limit ) : sorted
+	}
+
+	/**
+	 * What the optional fields say about the work done since a time:
+	 * { slowRequests, database }. slowRequests is the slowest requests the
+	 * heartbeats named, slowest first. database is there only when an agent
+	 * reported queries: their count and time, the same per datasource, and the
+	 * slowest ones.
+	 */
+	struct function workload( required string serverId, required numeric since, numeric limit = 10 ) {
+		var slowRequests = []
+		var slowQueries  = []
+		var datasources  = [ : ]
+		var totals       = {}
+		var keep         = arguments.limit
+		variables.db.rows(
+			"SELECT DbCount, DbMs, QueryCount, QueryMs, QueryP95Ms, Extras FROM Heartbeats
+			WHERE ServerId = ? AND ReceivedAt >= ? AND ( QueryCount IS NOT NULL OR DbCount IS NOT NULL OR Extras IS NOT NULL )
+			ORDER BY Id DESC LIMIT 500",
+			[ arguments.serverId, arguments.since ]
+		).each( ( r ) => {
+			var sums = { count: r.QueryCount ?: "", totalMs: r.QueryMs ?: "", requestCount: r.DbCount ?: "", requestMs: r.DbMs ?: "" }
+			for ( var key in sums ) {
+				if ( len( sums[ key ] ) ) {
+					totals[ key ] = ( totals[ key ] ?: 0 ) + sums[ key ]
+				}
+			}
+			if ( len( r.QueryP95Ms ?: "" ) && r.QueryP95Ms > ( totals.p95Ms ?: -1 ) ) {
+				totals.p95Ms = r.QueryP95Ms
+			}
+			var extras = Values::json( r.Extras ?: "", {} )
+			if ( !isStruct( extras ) ) {
+				return
+			}
+			slowRequests.append( Values::list( extras, "slowRequests" ), true )
+			slowQueries.append( Values::list( extras, "slowQueries" ), true )
+			for ( var entry in Values::list( extras, "datasources" ) ) {
+				var name = Values::str( entry, "name" )
+				if ( !datasources.keyExists( name ) ) {
+					datasources[ name ] = { name: name, count: 0, totalMs: 0, p95Ms: 0 }
+				}
+				datasources[ name ].count   += Values::count( entry, "count" )
+				var spent = Values::amount( entry, "totalMs" )
+				datasources[ name ].totalMs += len( spent ) ? spent : 0
+				var p95 = Values::amount( entry, "p95Ms" )
+				if ( len( p95 ) && p95 > datasources[ name ].p95Ms ) {
+					datasources[ name ].p95Ms = p95
+				}
+			}
+		} )
+		var slowestFirst = ( a, b ) => b.durationMs < a.durationMs ? -1 : ( b.durationMs > a.durationMs ? 1 : b.at - a.at )
+		var top          = ( array items ) => {
+			var sorted = items.sort( slowestFirst )
+			return sorted.len() > keep ? sorted.slice( 1, keep ) : sorted
+		}
+		var found = { slowRequests: top( slowRequests ) }
+		if ( !totals.isEmpty() || !datasources.isEmpty() || slowQueries.len() ) {
+			totals.datasources = datasources.valueArray().sort( ( a, b ) => b.totalMs < a.totalMs ? -1 : ( b.totalMs > a.totalMs ? 1 : 0 ) )
+			totals.slowest     = top( slowQueries )
+			found.database     = totals
+		}
+		return found
 	}
 
 	numeric function prune( required numeric before ) {

@@ -57,7 +57,11 @@ class {
 				webhookUrl    : setting( "MONITOR_ALERT_WEBHOOK_URL", "" ),
 				webhookFormat : lcase( setting( "MONITOR_ALERT_WEBHOOK_FORMAT", "json" ) ),
 				// the dashboard's address, for the link in each alert
-				publicUrl     : setting( "MONITOR_PUBLIC_URL", "" )
+				publicUrl     : setting( "MONITOR_PUBLIC_URL", "" ),
+				// thresholds, each off at 0: heap used as a percentage of its maximum, p95 in ms, the oldest request in flight in seconds
+				heapPercent   : thresholdOf( setting( "MONITOR_ALERT_HEAP_PERCENT", "" ) ),
+				p95Ms         : thresholdOf( setting( "MONITOR_ALERT_P95_MS", "" ) ),
+				inFlightSec   : thresholdOf( setting( "MONITOR_ALERT_INFLIGHT_SEC", "" ) )
 			}
 		}
 		for ( var section in arguments.overrides ) {
@@ -101,7 +105,24 @@ class {
 		if ( len( s.alerts.webhookUrl ) && !reFindNoCase( "^https?://", s.alerts.webhookUrl ) ) {
 			issues.append( "MONITOR_ALERT_WEBHOOK_URL must start with http:// or https://." )
 		}
+		if ( s.alerts.heapPercent < 0 || s.alerts.heapPercent > 100 ) {
+			issues.append( "MONITOR_ALERT_HEAP_PERCENT must be a number from 1 to 100, or left empty for no heap alert." )
+		}
+		if ( s.alerts.p95Ms < 0 ) {
+			issues.append( "MONITOR_ALERT_P95_MS must be a number of milliseconds above 0, or left empty for no p95 alert." )
+		}
+		if ( s.alerts.inFlightSec < 0 ) {
+			issues.append( "MONITOR_ALERT_INFLIGHT_SEC must be a number of seconds above 0, or left empty for no alert on long requests." )
+		}
 		return issues
+	}
+
+	/** A threshold as it is set: 0 for none (which is off), -1 for something that isn't a number, so problems() can say so. */
+	static numeric function thresholdOf( required string value ) {
+		if ( !len( trim( arguments.value ) ) ) {
+			return 0
+		}
+		return isNumeric( trim( arguments.value ) ) ? trim( arguments.value ) + 0 : -1
 	}
 
 	static struct function build( required struct settings ) {
@@ -130,11 +151,14 @@ class {
 			heartbeats : heartbeats,
 			errors     : errors,
 			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec ),
-			retention  : new Retention( heartbeats, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays ),
+			retention  : new Retention( heartbeats, servers, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays ),
 			keys       : keys,
 			changes    : new ChangeFeed(),
 			webhook    : webhook,
-			alerts     : new Alerts( db, servers, clock, webhook, s.alerts.publicUrl, ( 300 + s.ingest.heartbeatIntervalSec ) * 1000 )
+			alerts     : new Alerts(
+				db, servers, clock, webhook, s.alerts.publicUrl, ( 300 + s.ingest.heartbeatIntervalSec ) * 1000,
+				{ heapPercent: s.alerts.heapPercent, p95Ms: s.alerts.p95Ms, inFlightSec: s.alerts.inFlightSec }
+			)
 		}
 	}
 

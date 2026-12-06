@@ -1,7 +1,11 @@
 import services.Status;
 import services.Values;
 
-/** The Servers table: one row per agent, found by the agentId it registered with. */
+/**
+ * The Servers table: one row per agent, found by the agentId it registered
+ * with. Deploys has a row for each time one came back as another start or
+ * another version of its application: the markers on a server's charts.
+ */
 class {
 
 	property name="db";
@@ -17,7 +21,8 @@ class {
 
 	struct function find( required string id ) {
 		return variables.db.row(
-			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms, h.Checks
+			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms, h.Checks,
+				h.InFlightCount, h.InFlightOldestMs, h.InFlightOldestRoute, h.Extras
 			FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId
 			WHERE s.Id = ?",
 			[ arguments.id ]
@@ -27,7 +32,8 @@ class {
 	/** Every server with its latest heartbeat's numbers beside it. */
 	array function list() {
 		return variables.db.rows(
-			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms
+			"SELECT s.*, h.HeapUsed, h.HeapMax, h.NonHeapUsed, h.ThreadCount, h.CpuLoad, h.RequestCount, h.RequestErrorCount, h.P50Ms, h.P95Ms,
+				h.InFlightCount, h.InFlightOldestMs, h.InFlightOldestRoute
 			FROM Servers s LEFT JOIN Heartbeats h ON h.Id = s.LastHeartbeatId
 			ORDER BY s.Name, s.Id"
 		)
@@ -49,6 +55,9 @@ class {
 	/**
 	 * Registers an agent: a new row the first time, the same row brought up to
 	 * date after that. Either way it is no longer stopped. Returns the row's Id.
+	 * A server that comes back with another startedAt or appVersion has
+	 * restarted or been deployed, and gets a marker; its first registration
+	 * and the same start registering again (after a 409) don't.
 	 */
 	string function register( required struct info, required numeric now ) {
 		var existing = findByAgentId( arguments.info.agentId )
@@ -63,9 +72,17 @@ class {
 				}
 			}
 		}
+		var startedBefore = len( existing.StartedAt ?: "" ) ? existing.StartedAt : 0
+		var startedNow    = len( arguments.info.startedAt ) ? arguments.info.startedAt : 0
+		if ( startedBefore != startedNow || compare( existing.AppVersion ?: "", arguments.info.appVersion ) != 0 ) {
+			variables.db.execute(
+				"INSERT INTO Deploys ( ServerId, DeployedAt, AppVersion, AgentVersion ) VALUES ( ?, ?, ?, ? )",
+				[ existing.Id, arguments.now, arguments.info.appVersion, arguments.info.agentVersion ]
+			)
+		}
 		variables.db.execute(
 			"UPDATE Servers SET Name = ?, Environment = ?, Tags = ?, Host = ?, BoxlangVersion = ?, JavaVersion = ?, Os = ?, RuntimeType = ?,
-				Modules = ?, AgentVersion = ?, StartedAt = ?, RegisteredAt = ?, StoppedAt = NULL, StopReason = NULL, HeartbeatIntervalSec = ?
+				Modules = ?, AgentVersion = ?, AppVersion = ?, StartedAt = ?, RegisteredAt = ?, StoppedAt = NULL, StopReason = NULL, HeartbeatIntervalSec = ?
 			WHERE Id = ?",
 			fields( arguments.info, arguments.now ).append( existing.Id )
 		)
@@ -75,9 +92,9 @@ class {
 	private string function create( required struct info, required numeric now ) {
 		var id = lcase( createObject( "java", "java.util.UUID" ).randomUUID().toString() )
 		variables.db.execute(
-			"INSERT INTO Servers ( Name, Environment, Tags, Host, BoxlangVersion, JavaVersion, Os, RuntimeType, Modules, AgentVersion,
+			"INSERT INTO Servers ( Name, Environment, Tags, Host, BoxlangVersion, JavaVersion, Os, RuntimeType, Modules, AgentVersion, AppVersion,
 				StartedAt, RegisteredAt, HeartbeatIntervalSec, Id, AgentId )
-			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
 			fields( arguments.info, arguments.now ).append( id ).append( lcase( arguments.info.agentId ) )
 		)
 		return id
@@ -95,6 +112,7 @@ class {
 			arguments.info.runtimeType,
 			jsonSerialize( arguments.info.modules ),
 			arguments.info.agentVersion,
+			arguments.info.appVersion ?: "",
 			Values::nullable( arguments.info.startedAt, "bigint" ),
 			arguments.now,
 			arguments.info.heartbeatIntervalSec
@@ -117,6 +135,20 @@ class {
 		return variables.db.execute( "DELETE FROM Servers WHERE Id = ?", [ arguments.id ] ).recordCount > 0
 	}
 
+	/** A server's deploy markers since a time, oldest first: [ { at, appVersion, agentVersion } ]. */
+	array function deploysSince( required string id, required numeric since ) {
+		return variables.db.rows(
+			"SELECT DeployedAt, AppVersion, AgentVersion FROM Deploys WHERE ServerId = ? AND DeployedAt >= ? ORDER BY DeployedAt, Id",
+			[ arguments.id, arguments.since ]
+		).map( ( r ) => {
+			return { at: r.DeployedAt, appVersion: r.AppVersion, agentVersion: r.AgentVersion }
+		} )
+	}
+
+	numeric function pruneDeploys( required numeric before ) {
+		return variables.db.execute( "DELETE FROM Deploys WHERE DeployedAt < ?", [ arguments.before ] ).recordCount
+	}
+
 	array function environments() {
 		return variables.db.rows( "SELECT DISTINCT Environment FROM Servers WHERE Environment <> '' ORDER BY Environment" ).map( ( r ) => r.Environment )
 	}
@@ -137,6 +169,7 @@ class {
 			runtime              : { boxlangVersion: r.BoxlangVersion, javaVersion: r.JavaVersion, os: r.Os, runtimeType: r.RuntimeType },
 			modules              : Values::json( r.Modules, [] ),
 			agentVersion         : r.AgentVersion,
+			appVersion           : Values::stringOrNull( r.AppVersion ?: "" ),
 			startedAt            : Values::numberOrNull( r.StartedAt ?: "" ),
 			registeredAt         : r.RegisteredAt,
 			lastHeartbeatAt      : Values::numberOrNull( r.LastHeartbeatAt ?: "" ),
@@ -156,7 +189,10 @@ class {
 				requestCount      : Values::numberOrNull( r.RequestCount ?: "" ),
 				requestErrorCount : Values::numberOrNull( r.RequestErrorCount ?: "" ),
 				p50Ms             : Values::numberOrNull( r.P50Ms ?: "" ),
-				p95Ms             : Values::numberOrNull( r.P95Ms ?: "" )
+				p95Ms             : Values::numberOrNull( r.P95Ms ?: "" ),
+				inFlightCount     : Values::numberOrNull( r.InFlightCount ?: "" ),
+				inFlightOldestMs  : Values::numberOrNull( r.InFlightOldestMs ?: "" ),
+				inFlightOldestRoute : Values::stringOrNull( r.InFlightOldestRoute ?: "" )
 			} )
 		} )
 	}

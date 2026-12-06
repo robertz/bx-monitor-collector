@@ -10,6 +10,11 @@
  *   - the one before it deregisters after a few heartbeats (stopped)
  *   - the one before that skips most of its heartbeats (in and out of stale)
  *   - the rest keep going, some reporting degraded checks and errors
+ * They send the protocol's optional fields too (app version, GC, memory pools,
+ * requests in flight, queries, the slowest requests and queries), except the
+ * third, which sends none of them, as an agent from before they existed. The
+ * first is deployed after a few heartbeats (a marker on its charts), and the
+ * degraded one has a request that never finishes.
  * Runs until stopped (Ctrl+C), deregistering the servers still up as it goes.
  */
 options = { url: "http://localhost:8080", key: listFirst( getSystemSetting( "MONITOR_API_KEYS", "" ) ).trim(), servers: 6 }
@@ -41,7 +46,22 @@ SAMPLE_ERRORS = [
 
 httpClient = createObject( "java", "java.net.http.HttpClient" ).newHttpClient()
 random   = createObject( "java", "java.util.concurrent.ThreadLocalRandom" )
-startedAt = createObject( "java", "java.lang.System" ).currentTimeMillis()
+QUERIES  = [
+	"SELECT * FROM feeds WHERE id = ?",
+	"SELECT i.* FROM items i JOIN feeds f ON f.id = i.feed_id WHERE f.folder_id = ? ORDER BY i.published_at DESC LIMIT ?",
+	"UPDATE items SET read_at = ? WHERE id = ?",
+	"SELECT COUNT(*) FROM items WHERE title LIKE ? OR body LIKE ?"
+]
+// the upper bounds of the timing buckets a p95 is reported as
+BUCKETS  = [ 5, 10, 25, 50, 100, 250, 500 ]
+
+function millisNow() {
+	return createObject( "java", "java.lang.System" ).currentTimeMillis()
+}
+
+function isoOf( required numeric epochMs ) {
+	return createObject( "java", "java.time.Instant" ).ofEpochMilli( javacast( "long", arguments.epochMs ) ).truncatedTo( createObject( "java", "java.time.temporal.ChronoUnit" ).SECONDS ).toString()
+}
 
 function post( required string path, required struct body ) {
 	var outgoing = createObject( "java", "java.net.http.HttpRequest" ).newBuilder()
@@ -64,7 +84,7 @@ function between( required numeric low, required numeric high ) {
 }
 
 function register( required struct agent ) {
-	var answer = post( "/register", {
+	var registration = {
 		protocolVersion : 1,
 		agentId         : arguments.agent.agentId,
 		name            : arguments.agent.name,
@@ -72,10 +92,14 @@ function register( required struct agent ) {
 		tags            : arguments.agent.tags,
 		host            : arguments.agent.name & ".internal",
 		runtime         : { boxlangVersion: "1.19.0", javaVersion: "21.0.5", os: "Linux 6.8", runtimeType: arguments.agent.runtimeType },
-		modules         : [ { name: "bx-monitor", version: "0.1.0" }, { name: "boxlang-express", version: "0.2.32" }, { name: "bx-mysql", version: "1.2.0" } ],
-		startedAt       : isoNow(),
-		agentVersion    : "0.1.0"
-	} )
+		modules         : [ { name: "bx-monitor", version: arguments.agent.agentVersion }, { name: "boxlang-express", version: "0.2.32" }, { name: "bx-mysql", version: "1.2.0" } ],
+		startedAt       : isoOf( arguments.agent.startedAt ),
+		agentVersion    : arguments.agent.agentVersion
+	}
+	if ( !arguments.agent.legacy ) {
+		registration.appVersion = arguments.agent.appVersion
+	}
+	var answer = post( "/register", registration )
 	if ( answer.status != 200 ) {
 		println( "register #arguments.agent.name#: HTTP #answer.status# #answer.body#" )
 		if ( answer.status == 401 ) {
@@ -122,7 +146,7 @@ function heartbeat( required struct agent ) {
 		protocolVersion : 1,
 		agentId         : a.agentId,
 		sentAt          : isoNow(),
-		uptimeSec       : int( ( createObject( "java", "java.lang.System" ).currentTimeMillis() - startedAt ) / 1000 ),
+		uptimeSec       : int( ( millisNow() - a.startedAt ) / 1000 ),
 		status          : a.role == "degraded" ? "degraded" : "ok",
 		jvm             : { heapUsedBytes: int( a.heap ), heapMaxBytes: a.heapMax, nonHeapUsedBytes: between( 80, 120 ) * 1048576, threadCount: between( 30, 60 ), processCpuLoad: between( 2, 45 ) / 100 },
 		checks          : checks,
@@ -133,6 +157,9 @@ function heartbeat( required struct agent ) {
 	if ( !a.tags.contains( "worker" ) ) {
 		body.requests = { count: total, errorCount: failed, p50Ms: between( 4, 20 ), p95Ms: between( 30, 160 ), byRoute: byRoute }
 	}
+	if ( !a.legacy ) {
+		addOptionalFields( a, body )
+	}
 	var answer = post( "/heartbeat", body )
 	if ( answer.status == 409 ) {
 		// the collector doesn't know this agent (its database was wiped): register again and resend
@@ -141,6 +168,85 @@ function heartbeat( required struct agent ) {
 	}
 	if ( answer.status != 204 ) {
 		println( "heartbeat #a.name#: HTTP #answer.status# #answer.body#" )
+	}
+}
+
+/** The protocol's optional fields, on a heartbeat that already has the rest. */
+function addOptionalFields( required struct agent, required struct body ) {
+	var a           = arguments.agent
+	var b           = arguments.body
+	var collections = between( 0, 4 )
+	b.jvm.gcCount   = collections
+	b.jvm.gcTimeMs  = collections * between( 4, 30 )
+	b.jvm.pools     = [
+		{ name: "G1 Eden Space", usedBytes: int( a.heap * 0.3 ) },
+		{ name: "G1 Survivor Space", usedBytes: between( 2, 12 ) * 1048576 },
+		{ name: "G1 Old Gen", usedBytes: int( a.heap * 0.65 ), maxBytes: a.heapMax }
+	]
+
+	var slowQueries = []
+	var queryCount  = between( 20, 400 )
+	var queryMs     = queryCount * between( 2, 9 )
+	if ( between( 1, 3 ) == 1 ) {
+		var sql = QUERIES[ between( 1, QUERIES.len() ) ]
+		slowQueries.append( { sql: sql, datasource: "main", durationMs: between( 600, 2400 ), occurredAt: isoNow() } )
+	}
+
+	if ( b.keyExists( "requests" ) ) {
+		var requestQueries = 0
+		for ( var entry in b.requests.byRoute ) {
+			if ( entry.count > 0 ) {
+				entry.dbCount   = entry.count * between( 1, 4 )
+				entry.dbMs      = entry.dbCount * between( 2, 8 )
+				requestQueries += entry.dbCount
+			}
+		}
+		// the queries requests ran, and a few more from a scheduled task
+		b.requests.dbCount = requestQueries
+		b.requests.dbMs    = b.requests.byRoute.reduce( ( sum, r ) => sum + ( r.dbMs ?: 0 ), 0 )
+		queryCount         = requestQueries + between( 0, 10 )
+		queryMs            = b.requests.dbMs + between( 0, 40 )
+		b.requests.slowest = []
+		if ( between( 1, 3 ) == 1 ) {
+			var route = ROUTES[ between( 1, ROUTES.len() ) ]
+			var took  = between( 1100, 5200 )
+			b.requests.slowest.append( { route: route, durationMs: took, status: between( 1, 8 ) == 1 ? 500 : 200, dbMs: int( took * between( 30, 90 ) / 100 ), dbCount: between( 2, 40 ), occurredAt: isoNow() } )
+			for ( var query in slowQueries ) {
+				query.route = route
+			}
+		}
+		b.inFlight = { count: between( 0, 3 ) }
+		if ( a.role == "degraded" ) {
+			// a request that never finishes: older at every heartbeat, and reported once as an error
+			a.stuckMs += interval * 1000
+			b.inFlight = { count: b.inFlight.count + 1, oldestMs: a.stuckMs, oldestRoute: "GET /api/search" }
+			if ( a.beats == 2 ) {
+				b.errors.append( {
+					occurredAt  : isoNow(),
+					fingerprint : lcase( hash( "bx-monitor.LongRequest|services.Search.run", "SHA-1" ) ),
+					type        : "bx-monitor.LongRequest",
+					message     : "GET /api/search has been running for #int( a.stuckMs / 1000 )# seconds",
+					detail      : "",
+					stackTrace  : [ "	at java.net.SocketInputStream.read (SocketInputStream.java:168)", "	at services.Search.run (services/Search.bx:61)", "	at routes.SearchRoutes.lambda (routes/SearchRoutes.bx:14)" ].toList( char( 10 ) ),
+					context     : { route: "GET /api/search", method: "GET", runningMs: a.stuckMs }
+				} )
+			}
+		} else if ( b.inFlight.count > 0 ) {
+			b.inFlight.oldestMs    = between( 5, 900 )
+			b.inFlight.oldestRoute = ROUTES[ between( 1, ROUTES.len() ) ]
+		}
+	}
+
+	var elsewhere = int( queryCount * 0.1 )
+	b.queries     = {
+		count        : queryCount,
+		totalMs      : queryMs,
+		p95Ms        : BUCKETS[ between( 2, 5 ) ],
+		byDatasource : [
+			{ name: "main", count: queryCount - elsewhere, totalMs: int( queryMs * 0.85 ), p95Ms: BUCKETS[ between( 2, 5 ) ] },
+			{ name: "reporting", count: elsewhere, totalMs: int( queryMs * 0.15 ), p95Ms: BUCKETS[ between( 3, 7 ) ] }
+		],
+		slowest      : slowQueries
 	}
 }
 
@@ -168,6 +274,12 @@ for ( i = 1; i <= options.servers; i++ ) {
 		role        : role,
 		heapMax     : heapMax,
 		heap        : heapMax * 0.3,
+		// the third is an agent from before the optional fields: it sends none of them
+		legacy       : i == 3,
+		agentVersion : i == 3 ? "0.1.0" : "0.3.0",
+		appVersion   : "2026.12.1",
+		startedAt    : millisNow(),
+		stuckMs      : 0,
 		beats       : 0,
 		done        : false
 	} )
@@ -216,6 +328,13 @@ while ( true ) {
 				continue
 			}
 			heartbeat( agent )
+			if ( agent.role == "steady" && !agent.legacy && agent.beats == 4 ) {
+				// a deploy: the same agent starts again with a new version of its application
+				agent.appVersion = "2026.12.2"
+				agent.startedAt  = millisNow()
+				register( agent )
+				println( "#agent.name# was deployed: #agent.appVersion#" )
+			}
 		} catch ( any e ) {
 			println( "#agent.name#: #e.message#" )
 		}

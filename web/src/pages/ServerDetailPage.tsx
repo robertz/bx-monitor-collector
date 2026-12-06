@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { useRemoveServer, useServer } from '../api/hooks'
 import type { RangeName, RouteStats, Server } from '../api/types'
+import ErrorType from '../components/ErrorType'
 import Sparkline from '../components/Sparkline'
 import StatusPill from '../components/StatusPill'
 import StatusStrip from '../components/StatusStrip'
@@ -17,6 +18,7 @@ const ROUTE_SORTS = {
   errorCount: (r: RouteStats) => r.errorCount,
   errorRate: (r: RouteStats) => (r.count > 0 ? r.errorCount / r.count : 0),
   p95Ms: (r: RouteStats) => r.p95Ms,
+  dbMs: (r: RouteStats) => (r.dbMs !== undefined && r.count > 0 ? r.dbMs / r.count : -1),
 } as const
 type RouteSort = keyof typeof ROUTE_SORTS
 
@@ -40,7 +42,11 @@ export default function ServerDetailPage() {
     )
   }
 
-  const { server, checks, series, bucketMs, topRoutes, errorGroups, range, rangeMs, checkTrouble } = detail.data
+  const { server, checks, series, bucketMs, topRoutes, errorGroups, range, rangeMs, checkTrouble, database } = detail.data
+  // from the protocol's optional fields: a server whose agent sends none of them shows none of what they feed
+  const pools = detail.data.pools ?? []
+  const slowRequests = detail.data.slowRequests ?? []
+  const deploys = detail.data.deploys ?? []
   const talking = server.state === 'online' || server.state === 'stale'
   const uptime =
     server.uptimeSec === undefined || server.lastHeartbeatAt === undefined
@@ -60,7 +66,13 @@ export default function ServerDetailPage() {
     // a server that reports less often than a point is wide has no gap between its points
     gapMs: Math.max(bucketMs, server.heartbeatIntervalSec * 1000) * 2.5,
     spanLabel: rangeLabel,
+    markers: deploys.map((d) => ({
+      at: d.at,
+      label: `${d.appVersion ? `Started ${d.appVersion}` : 'Restarted'}${d.agentVersion ? ` (agent ${d.agentVersion})` : ''}`,
+    })),
   }
+  const has = (key: 'gcTimeMs' | 'inFlight' | 'queryCount' | 'queryMs') => series.some((p) => p[key] !== undefined)
+  const routesHaveDb = topRoutes.some((r) => r.dbMs !== undefined)
   const heapMax = Math.max(0, ...series.map((p) => p.heapMax ?? 0))
   const reported = new Set(series.map((p) => p.at))
   const busiest = Math.max(1, ...topRoutes.map((r) => r.count))
@@ -133,6 +145,13 @@ export default function ServerDetailPage() {
             detail={server.newErrors24h > 0 ? `${count(server.newErrors24h)} new` : `${plural(errorGroups.length, 'open group')}`}
             tone={server.newErrors24h > 0 ? 'high' : undefined}
           />
+          {latest.inFlightCount !== undefined && (
+            <Vital
+              label="In flight"
+              value={count(latest.inFlightCount)}
+              detail={latest.inFlightCount > 0 && latest.inFlightOldestMs !== undefined ? `oldest ${duration(latest.inFlightOldestMs / 1000)}` : undefined}
+            />
+          )}
         </dl>
       </header>
 
@@ -173,6 +192,41 @@ export default function ServerDetailPage() {
             {...span}
             format={rate}
           />
+          {has('gcTimeMs') && (
+            <Sparkline
+              label={`GC time per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.gcTimeMs }))}
+              {...span}
+              format={millis}
+              bars={{ bucketMs }}
+            />
+          )}
+          {has('inFlight') && (
+            <Sparkline
+              label="Requests in flight"
+              points={series.map((p) => ({ at: p.at, value: p.inFlight }))}
+              {...span}
+              format={(n) => count(Math.round(n))}
+            />
+          )}
+          {has('queryCount') && (
+            <Sparkline
+              label={`Queries per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.queryCount }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs }}
+            />
+          )}
+          {has('queryMs') && (
+            <Sparkline
+              label={`Query time per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.queryMs }))}
+              {...span}
+              format={millis}
+              bars={{ bucketMs }}
+            />
+          )}
         </div>
       </section>
 
@@ -246,6 +300,30 @@ export default function ServerDetailPage() {
             <dt>Host</dt>
             <dd>{server.host || '—'}</dd>
           </div>
+          {server.appVersion && (
+            <div>
+              <dt>App version</dt>
+              <dd>{server.appVersion}</dd>
+            </div>
+          )}
+          {latest.inFlightCount !== undefined && latest.inFlightCount > 0 && (
+            <div>
+              <dt>In flight</dt>
+              <dd>
+                {plural(latest.inFlightCount, 'request')}
+                {latest.inFlightCount > 0 && latest.inFlightOldestMs !== undefined && (
+                  <>
+                    , the oldest running {duration(latest.inFlightOldestMs / 1000)}
+                    {latest.inFlightOldestRoute && (
+                      <>
+                        : <span className="mono">{latest.inFlightOldestRoute}</span>
+                      </>
+                    )}
+                  </>
+                )}
+              </dd>
+            </div>
+          )}
           <div>
             <dt>BoxLang</dt>
             <dd>{server.runtime.boxlangVersion || '—'}</dd>
@@ -286,6 +364,28 @@ export default function ServerDetailPage() {
             ))}
           </ul>
         )}
+
+        {pools.length > 0 && (
+          <>
+            <h2 className="spaced">Memory pools</h2>
+            <dl className="kv kv-wide">
+              {pools.map((pool) => (
+                <div key={pool.name}>
+                  <dt>{pool.name}</dt>
+                  <dd>
+                    {bytes(pool.usedBytes)}
+                    {pool.maxBytes ? (
+                      <>
+                        {' '}
+                        of {bytes(pool.maxBytes)} <span className="muted">({percent(pool.usedBytes / pool.maxBytes)})</span>
+                      </>
+                    ) : null}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
       </section>
 
       <section className="card">
@@ -301,6 +401,7 @@ export default function ServerDetailPage() {
                 {sortHead('errorCount', 'Errors')}
                 {sortHead('errorRate', 'Error rate')}
                 {sortHead('p95Ms', 'p95, worst')}
+                {routesHaveDb && sortHead('dbMs', 'DB per request')}
               </tr>
             </thead>
             <tbody>
@@ -322,12 +423,156 @@ export default function ServerDetailPage() {
                   >
                     ≤ {millis(route.p95Ms)}
                   </td>
+                  {routesHaveDb && (
+                    <td
+                      className="num"
+                      title={
+                        route.dbMs === undefined
+                          ? 'No queries seen for this route in the last hour.'
+                          : `${route.dbCount === undefined ? '' : `${plural(route.dbCount, 'query', 'queries')}, `}${millis(route.dbMs)} in the database in the last hour.`
+                      }
+                    >
+                      {route.dbMs === undefined || route.count === 0 ? '—' : millis(route.dbMs / route.count)}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </section>
+
+      {slowRequests.length > 0 && (
+        <section className="card">
+          <h2>Slowest requests, last hour</h2>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Route</th>
+                <th scope="col" className="num">
+                  Took
+                </th>
+                <th scope="col" className="num">
+                  Status
+                </th>
+                <th scope="col" className="num">
+                  In the database
+                </th>
+                <th scope="col">When</th>
+              </tr>
+            </thead>
+            <tbody>
+              {slowRequests.map((slow, i) => (
+                <tr key={`${slow.at}-${slow.route}-${i}`}>
+                  <td className="mono">{slow.route || <span className="muted">—</span>}</td>
+                  <td className="num">{millis(slow.durationMs)}</td>
+                  <td className={`num${slow.status !== undefined && slow.status >= 500 ? ' has-errors' : ''}`}>{slow.status ?? '—'}</td>
+                  <td className="num" title={slow.dbCount === undefined ? undefined : plural(slow.dbCount, 'query', 'queries')}>
+                    {slow.dbMs === undefined ? '—' : millis(slow.dbMs)}
+                  </td>
+                  <td className="nowrap">{ago(now - slow.at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {database && (
+        <section className="card">
+          <h2>Database, last hour</h2>
+          <dl className="kv kv-wide">
+            {database.count !== undefined && (
+              <div>
+                <dt>Queries</dt>
+                <dd>
+                  {count(database.count)}
+                  {database.requestCount !== undefined && <span className="muted"> ({count(database.requestCount)} run by requests)</span>}
+                </dd>
+              </div>
+            )}
+            {database.totalMs !== undefined && (
+              <div>
+                <dt>Time in queries</dt>
+                <dd>
+                  {millis(database.totalMs)}
+                  {database.count ? <span className="muted"> ({millis(database.totalMs / database.count)} a query)</span> : null}
+                </dd>
+              </div>
+            )}
+            {database.p95Ms !== undefined && (
+              <div>
+                <dt>p95, worst</dt>
+                <dd title="95% of queries took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time.">
+                  ≤ {millis(database.p95Ms)}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {database.datasources.length > 0 && (
+            <>
+              <h2 className="spaced">Datasources</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Datasource</th>
+                    <th scope="col" className="num">
+                      Queries
+                    </th>
+                    <th scope="col" className="num">
+                      Time
+                    </th>
+                    <th scope="col" className="num">
+                      p95, worst
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {database.datasources.map((source) => (
+                    <tr key={source.name}>
+                      <td className="mono">{source.name || <span className="muted">none named</span>}</td>
+                      <td className="num">{count(source.count)}</td>
+                      <td className="num">{millis(source.totalMs)}</td>
+                      <td className="num">≤ {millis(source.p95Ms)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+
+          {database.slowest.length > 0 && (
+            <>
+              <h2 className="spaced">Slowest queries</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Query</th>
+                    <th scope="col">Datasource</th>
+                    <th scope="col" className="num">
+                      Took
+                    </th>
+                    <th scope="col">Route</th>
+                    <th scope="col">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {database.slowest.map((query, i) => (
+                    <tr key={`${query.at}-${i}`}>
+                      <td className="mono">{query.sql || <span className="muted">not sent</span>}</td>
+                      <td className="mono">{query.datasource || <span className="muted">—</span>}</td>
+                      <td className="num">{millis(query.durationMs)}</td>
+                      <td className="mono">{query.route || <span className="muted">—</span>}</td>
+                      <td className="nowrap">{ago(now - query.at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </section>
+      )}
 
       <section className="card">
         <div className="card-head">
@@ -352,7 +597,7 @@ export default function ServerDetailPage() {
                 <tr key={group.id}>
                   <td>
                     <Link to={`/errors?server=${server.id}&open=${group.id}`}>
-                      <span className="error-type">{group.type || 'error'}</span> {group.message}
+                      <ErrorType type={group.type} /> {group.message}
                     </Link>
                   </td>
                   <td className="num">{count(group.count)}</td>

@@ -886,6 +886,12 @@ td:last-child {
   margin-right: 0.5rem;
 }
 
+/* a request that was still running: reported like an error, but nothing was thrown */
+.error-type-stuck {
+  color: var(--warn);
+  background: var(--warn-tint);
+}
+
 .error-meta {
   display: flex;
   gap: 0.9rem;
@@ -1087,6 +1093,14 @@ th[aria-sort] .sort {
 .spark svg {
   touch-action: pan-y;
   cursor: crosshair;
+}
+
+/* a deploy or a restart */
+.spark-marker {
+  stroke: var(--warn-solid);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
 }
 
 .spark-cursor {

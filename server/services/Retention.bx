@@ -1,5 +1,5 @@
 /**
- * Deletes what is past retention: heartbeats older than heartbeatDays, error
+ * Deletes what is past retention: heartbeats and deploy markers older than heartbeatDays, error
  * samples and groups not seen in errorDays, and expired sessions. Ten servers
  * at 30-second intervals write about 29,000 heartbeat rows a day, so this
  * isn't optional. server.bxs runs it at start and every hour after: it only
@@ -8,6 +8,7 @@
 class {
 
 	property name="heartbeats";
+	property name="servers";
 	property name="errors";
 	property name="sessions";
 	property name="clock";
@@ -18,8 +19,9 @@ class {
 		DAY_MS = 86400000
 	}
 
-	function init( required heartbeats, required errors, required sessions, required clock, required numeric heartbeatDays, required numeric errorDays ) {
+	function init( required heartbeats, required servers, required errors, required sessions, required clock, required numeric heartbeatDays, required numeric errorDays ) {
 		variables.heartbeats    = arguments.heartbeats
+		variables.servers       = arguments.servers
 		variables.errors        = arguments.errors
 		variables.sessions      = arguments.sessions
 		variables.clock         = arguments.clock
@@ -32,6 +34,7 @@ class {
 		var now = variables.clock.now()
 		return {
 			heartbeats : variables.heartbeats.prune( now - variables.heartbeatDays * static.DAY_MS ),
+			deploys    : variables.servers.pruneDeploys( now - variables.heartbeatDays * static.DAY_MS ),
 			errors     : variables.errors.prune( now - variables.errorDays * static.DAY_MS ),
 			sessions   : variables.sessions.prune()
 		}

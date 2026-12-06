@@ -17,6 +17,10 @@ export interface LatestNumbers {
   requestErrorCount?: number
   p50Ms?: number
   p95Ms?: number
+  /** Requests started and not ended when the heartbeat was built; only from an agent that reports them. */
+  inFlightCount?: number
+  inFlightOldestMs?: number
+  inFlightOldestRoute?: string
 }
 
 /** Times are UTC epoch milliseconds, by the collector's clock. */
@@ -32,6 +36,8 @@ export interface Server {
   runtime: { boxlangVersion: string; javaVersion: string; os: string; runtimeType: string }
   modules: { name: string; version: string }[]
   agentVersion: string
+  /** The application's version, from an agent that is told it. */
+  appVersion?: string
   startedAt?: number
   registeredAt: number
   lastHeartbeatAt?: number
@@ -74,6 +80,12 @@ export interface SeriesPoint {
   nonHeapUsed?: number
   requestErrorCount?: number
   errors: number
+  gcCount?: number
+  gcTimeMs?: number
+  /** The most requests in flight at any heartbeat of the point. */
+  inFlight?: number
+  queryCount?: number
+  queryMs?: number
 }
 
 export type RangeName = '1h' | '6h' | '24h'
@@ -89,6 +101,58 @@ export interface RouteStats {
   count: number
   errorCount: number
   p95Ms: number
+  /** Queries the route's requests ran and the time they took; only from an agent that sees queries. */
+  dbCount?: number
+  dbMs?: number
+}
+
+export interface MemoryPool {
+  name: string
+  usedBytes: number
+  maxBytes?: number
+}
+
+/** When a server came back as another start or another version of its application. */
+export interface Deploy {
+  at: number
+  appVersion: string
+  agentVersion: string
+}
+
+export interface SlowRequest {
+  route: string
+  durationMs: number
+  status?: number
+  dbMs?: number
+  dbCount?: number
+  at: number
+}
+
+export interface DatasourceStats {
+  name: string
+  count: number
+  totalMs: number
+  p95Ms: number
+}
+
+export interface SlowQuery {
+  sql?: string
+  datasource: string
+  durationMs: number
+  route?: string
+  at: number
+}
+
+/** The last hour's queries, from an agent that reports them. */
+export interface DatabaseStats {
+  count?: number
+  totalMs?: number
+  p95Ms?: number
+  /** The part of them that requests ran. */
+  requestCount?: number
+  requestMs?: number
+  datasources: DatasourceStats[]
+  slowest: SlowQuery[]
 }
 
 export interface ErrorGroup {
@@ -134,6 +198,11 @@ export interface ServerDetail {
   checkTrouble: CheckTrouble[]
   topRoutes: RouteStats[]
   errorGroups: ErrorGroup[]
+  /** Each of these is empty, or missing, for a server whose agent doesn't send the field. */
+  pools: MemoryPool[]
+  deploys: Deploy[]
+  slowRequests: SlowRequest[]
+  database?: DatabaseStats
 }
 
 export type ErrorWindow = '1h' | '24h' | '7d' | '30d' | 'all'

@@ -48,8 +48,9 @@ class {
 	/** Migrates, then empties every table (MySQL keeps its rows between runs; a SQLite file is new each time). */
 	static void function resetDatabase( required struct svc ) {
 		arguments.svc.migrator.run()
-		// servers cascade to heartbeats, error groups and errors
+		// servers cascade to heartbeats, error groups, errors and deploys
 		arguments.svc.db.execute( "DELETE FROM Servers" )
+		arguments.svc.db.execute( "DELETE FROM Deploys" )
 		arguments.svc.db.execute( "DELETE FROM Sessions" )
 		arguments.svc.db.execute( "DELETE FROM AlertStates" )
 		arguments.svc.db.execute( "DELETE FROM ApiKeys" )
@@ -103,6 +104,34 @@ class {
 			errors        : arguments.errors,
 			droppedErrors : 0
 		}
+	}
+
+	/** A heartbeat carrying every optional field of docs/PROTOCOL.md ("Optional fields"). */
+	static struct function fullHeartbeat( string agentId = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10" ) {
+		var body = heartbeat( arguments.agentId )
+		body.jvm.gcCount  = 3
+		body.jvm.gcTimeMs = 41
+		body.jvm.pools    = [
+			{ name: "G1 Eden Space", usedBytes: 52428800 },
+			{ name: "G1 Old Gen", usedBytes: 209715200, maxBytes: 1073741824 }
+		]
+		body.inFlight         = { count: 2, oldestMs: 41250, oldestRoute: "GET /reports/:id" }
+		body.requests.dbCount = 340
+		body.requests.dbMs    = 2100.5
+		body.requests.byRoute[ 1 ].dbCount = 300
+		body.requests.byRoute[ 1 ].dbMs    = 1900
+		body.requests.slowest = [
+			{ route: "GET /reports/:id", durationMs: 4210, status: 200, dbMs: 3900, dbCount: 12, occurredAt: "2026-12-03T20:00:20Z" },
+			{ route: "GET /api/items", durationMs: 1200, occurredAt: "2026-12-03T20:00:25Z" }
+		]
+		body.queries = {
+			count        : 352,
+			totalMs      : 2300,
+			p95Ms        : 25,
+			byDatasource : [ { name: "main", count: 350, totalMs: 2250, p95Ms: 25 }, { name: "", count: 2, totalMs: 50, p95Ms: 50 } ],
+			slowest      : [ { sql: "SELECT * FROM feeds WHERE id = ?", datasource: "main", durationMs: 1830, route: "GET /reports/:id", occurredAt: "2026-12-03T20:00:21Z" } ]
+		}
+		return body
 	}
 
 	static struct function error( string fingerprint = "a9993e364706816aba3e25717850c26c9cd0d89d", string message = "Connection refused", string occurredAt = "2026-12-03T20:00:10Z" ) {

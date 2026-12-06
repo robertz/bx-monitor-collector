@@ -1,6 +1,7 @@
 import tests.helpers.TestSupport;
 import tests.helpers.RecordingSender;
 import services.Alerts;
+import services.Bootstrap;
 import services.WebhookSender;
 
 class extends="testbox.system.BaseSpec" {
@@ -143,6 +144,132 @@ class extends="testbox.system.BaseSpec" {
 				variables.svc.db.execute( "DELETE FROM Servers" )
 				variables.alerts.check()
 				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates" ) ).toBeEmpty()
+			} )
+
+			var watching = ( required struct thresholds ) => new Alerts( variables.svc.db, variables.svc.servers, variables.svc.clock, variables.sender, "", 0, thresholds )
+			var beatWith = ( numeric heapUsed = 268435456, any p95Ms = 61.5, any inFlight = "" ) => {
+				var body = TestSupport::heartbeat()
+				body.jvm.heapUsedBytes = heapUsed
+				if ( isNumeric( p95Ms ) ) {
+					body.requests.p95Ms = p95Ms
+				} else {
+					body.delete( "requests" )
+				}
+				if ( isStruct( inFlight ) ) {
+					body.inFlight = inFlight
+				}
+				variables.svc.clock.advance( 30000 )
+				TestSupport::ingest( variables.app, "/heartbeat", body )
+			}
+			var HIGH_HEAP = 966367642
+
+			it( "says nothing about heap, p95 or requests in flight unless a threshold is set", () => {
+				variables.alerts.check()
+				beatWith( HIGH_HEAP, 9000, { count: 1, oldestMs: 900000, oldestRoute: "GET /reports/:id" } )
+				beatWith( HIGH_HEAP, 9000, { count: 1, oldestMs: 930000, oldestRoute: "GET /reports/:id" } )
+				expect( variables.alerts.check() ).toBeEmpty()
+				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates WHERE AlertKey LIKE 'threshold:%'" ) ).toBeEmpty()
+			} )
+
+			it( "says heap is over its threshold once two heartbeats in a row are, and when it is back under", () => {
+				var watcher = watching( { heapPercent: 80 } )
+				expect( watcher.check() ).toBeEmpty()
+				beatWith( HIGH_HEAP )
+				expect( watcher.check() ).toBeEmpty( "one sample is not an alert" )
+				beatWith( HIGH_HEAP )
+				var sent = watcher.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "threshold.exceeded" ] )
+				expect( sent[ 1 ].text ).toInclude( "feedhouse-prod (production): heap is at 90% of its maximum, above the 80% limit." )
+				expect( sent[ 1 ].threshold ).toBe( { name: "heap", value: 90, limit: 80 } )
+				beatWith( HIGH_HEAP )
+				expect( watcher.check() ).toBeEmpty( "still over" )
+				beatWith()
+				sent = watcher.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "threshold.recovered" ] )
+				expect( sent[ 1 ].text ).toInclude( "heap is back under 80%" )
+				expect( sent[ 1 ].threshold.name ).toBe( "heap" )
+				expect( watcher.check() ).toBeEmpty()
+			} )
+
+			it( "keeps quiet about one bad sample between good ones", () => {
+				var watcher = watching( { heapPercent: 80, p95Ms: 500 } )
+				watcher.check()
+				beatWith( HIGH_HEAP, 900 )
+				expect( watcher.check() ).toBeEmpty()
+				beatWith()
+				expect( watcher.check() ).toBeEmpty()
+				beatWith( HIGH_HEAP, 900 )
+				expect( watcher.check() ).toBeEmpty()
+			} )
+
+			it( "says p95 is over its threshold, and that it recovered when the requests stop", () => {
+				var watcher = watching( { p95Ms: 500 } )
+				watcher.check()
+				beatWith( p95Ms = 800 )
+				beatWith( p95Ms = 1200 )
+				var sent = watcher.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "threshold.exceeded" ] )
+				expect( sent[ 1 ].text ).toInclude( "p95 is 1200 ms, above the 500 ms limit." )
+				expect( sent[ 1 ].threshold ).toBe( { name: "p95", value: 1200, limit: 500 } )
+				beatWith( p95Ms = "none" )
+				sent = watcher.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "threshold.recovered" ] )
+				expect( sent[ 1 ].text ).toInclude( "p95 is back under 500 ms" )
+			} )
+
+			it( "says a request has been in flight too long, and when none is any more", () => {
+				var watcher = watching( { inFlightSec: 30 } )
+				watcher.check()
+				beatWith( inFlight = { count: 2, oldestMs: 41250, oldestRoute: "GET /reports/:id" } )
+				expect( watcher.check() ).toBeEmpty()
+				beatWith( inFlight = { count: 2, oldestMs: 71250, oldestRoute: "GET /reports/:id" } )
+				var sent = watcher.check()
+				expect( sent.map( ( p ) => p.event ) ).toBe( [ "threshold.exceeded" ] )
+				expect( sent[ 1 ].text ).toInclude( "a request has been running for 71 s (GET /reports/:id), above the 30 s limit." )
+				expect( sent[ 1 ].threshold ).toBe( { name: "inFlight", value: 71, limit: 30 } )
+				beatWith( inFlight = { count: 0 } )
+				expect( watcher.check().map( ( p ) => p.event ) ).toBe( [ "threshold.recovered" ] )
+			} )
+
+			it( "only notes a threshold already crossed when it first looks, and still says when it recovers", () => {
+				beatWith( HIGH_HEAP )
+				beatWith( HIGH_HEAP )
+				var watcher = watching( { heapPercent: 80 } )
+				expect( watcher.check() ).toBeEmpty()
+				beatWith( HIGH_HEAP )
+				expect( watcher.check() ).toBeEmpty()
+				beatWith()
+				expect( watcher.check().map( ( p ) => p.event ) ).toBe( [ "threshold.recovered" ] )
+			} )
+
+			it( "tries a threshold alert again when the webhook didn't take it, and forgets a threshold that is switched off", () => {
+				var watcher = watching( { heapPercent: 80 } )
+				watcher.check()
+				beatWith( HIGH_HEAP )
+				beatWith( HIGH_HEAP )
+				variables.sender.fail( true )
+				expect( watcher.check() ).toBeEmpty()
+				variables.sender.fail( false )
+				expect( watcher.check().map( ( p ) => p.event ) ).toBe( [ "threshold.exceeded" ] )
+				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates WHERE AlertKey LIKE 'threshold:%'" ).len() ).toBe( 1 )
+				variables.alerts.check()
+				expect( variables.svc.db.rows( "SELECT AlertKey FROM AlertStates WHERE AlertKey LIKE 'threshold:%'" ) ).toBeEmpty()
+			} )
+
+			it( "reads the thresholds from the settings, off by default, and refuses ones that make no sense", () => {
+				var base = { ingest: { apiKeys: [ "k" ] }, admin: { user: "a", password: "b" } }
+				var off  = Bootstrap::loadSettings( base ).alerts
+				expect( off.heapPercent ).toBe( 0 )
+				expect( off.p95Ms ).toBe( 0 )
+				expect( off.inFlightSec ).toBe( 0 )
+				var problemsWith = ( struct thresholds ) => Bootstrap::problems( Bootstrap::loadSettings( { ingest: base.ingest, admin: base.admin, alerts: thresholds } ) )
+				expect( problemsWith( { heapPercent: 85, p95Ms: 2000, inFlightSec: 60 } ) ).toBeEmpty()
+				expect( problemsWith( { heapPercent: 150 } )[ 1 ] ).toInclude( "MONITOR_ALERT_HEAP_PERCENT" )
+				expect( problemsWith( { p95Ms: -1 } )[ 1 ] ).toInclude( "MONITOR_ALERT_P95_MS" )
+				expect( problemsWith( { inFlightSec: -1 } )[ 1 ] ).toInclude( "MONITOR_ALERT_INFLIGHT_SEC" )
+				expect( Bootstrap::thresholdOf( "" ) ).toBe( 0 )
+				expect( Bootstrap::thresholdOf( "85" ) ).toBe( 85 )
+				expect( Bootstrap::thresholdOf( "lots" ) ).toBe( -1 )
 			} )
 
 			it( "shapes the webhook body for the receiver", () => {

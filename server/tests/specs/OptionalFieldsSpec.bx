@@ -1,0 +1,289 @@
+import tests.helpers.TestSupport;
+
+/** The fields docs/PROTOCOL.md lists under "Optional fields": taken when sent, never needed. */
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "The optional fields", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.session = TestSupport::login( variables.app )
+			} )
+
+			var registerWith = ( struct extra = {} ) => {
+				var body = TestSupport::registration()
+				body.append( extra )
+				return TestSupport::ingest( variables.app, "/register", body ).json().serverId
+			}
+			var detailOf = ( required string serverId ) => variables.app.inject( { url: "/api/ui/servers/" & serverId, cookies: variables.session.cookies } ).json()
+			var lastBeat = () => variables.svc.db.row( "SELECT * FROM Heartbeats ORDER BY Id DESC LIMIT 1" )
+
+			it( "stores a registration's appVersion, cut to 100 characters", () => {
+				registerWith( { appVersion: "2026.12.1" } )
+				expect( variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).AppVersion ).toBe( "2026.12.1" )
+				registerWith( { appVersion: repeatString( "v", 150 ) } )
+				expect( len( variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).AppVersion ) ).toBe( 100 )
+			} )
+
+			it( "registers an agent that sends no appVersion, or one that isn't a string", () => {
+				registerWith()
+				expect( variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).AppVersion ).toBe( "" )
+				var body = TestSupport::registration()
+				body.appVersion = { major: 1 }
+				expect( TestSupport::ingest( variables.app, "/register", body ).statusCode ).toBe( 200 )
+				expect( variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).AppVersion ).toBe( "" )
+			} )
+
+			it( "stores a heartbeat's GC, memory pools, in-flight, database and slowest numbers", () => {
+				registerWith()
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::fullHeartbeat() ).statusCode ).toBe( 204 )
+				var beat = lastBeat()
+				expect( beat.GcCount ).toBe( 3 )
+				expect( beat.GcTimeMs ).toBe( 41 )
+				expect( beat.InFlightCount ).toBe( 2 )
+				expect( beat.InFlightOldestMs ).toBe( 41250 )
+				expect( beat.InFlightOldestRoute ).toBe( "GET /reports/:id" )
+				expect( beat.DbCount ).toBe( 340 )
+				expect( beat.DbMs ).toBe( 2100.5 )
+				expect( beat.QueryCount ).toBe( 352 )
+				expect( beat.QueryMs ).toBe( 2300 )
+				expect( beat.QueryP95Ms ).toBe( 25 )
+				var extras = jsonDeserialize( beat.Extras )
+				expect( extras.pools ).toBe( [ { name: "G1 Eden Space", usedBytes: 52428800 }, { name: "G1 Old Gen", usedBytes: 209715200, maxBytes: 1073741824 } ] )
+				expect( extras.slowRequests.len() ).toBe( 2 )
+				expect( extras.slowRequests[ 1 ] ).toBe( { route: "GET /reports/:id", durationMs: 4210, status: 200, dbMs: 3900, dbCount: 12, at: TestSupport::T0 + 20000 } )
+				expect( extras.slowRequests[ 2 ] ).toBe( { route: "GET /api/items", durationMs: 1200, at: TestSupport::T0 + 25000 } )
+				expect( extras.datasources ).toBe( [ { name: "main", count: 350, totalMs: 2250, p95Ms: 25 }, { name: "", count: 2, totalMs: 50, p95Ms: 50 } ] )
+				expect( extras.slowQueries ).toBe( [ { sql: "SELECT * FROM feeds WHERE id = ?", datasource: "main", durationMs: 1830, route: "GET /reports/:id", at: TestSupport::T0 + 21000 } ] )
+			} )
+
+			it( "leaves every new column empty for an agent that sends none of the fields", () => {
+				registerWith()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( variables.svc.db.row(
+					"SELECT COUNT(*) AS Total FROM Heartbeats WHERE GcCount IS NULL AND GcTimeMs IS NULL AND InFlightCount IS NULL AND InFlightOldestMs IS NULL
+						AND InFlightOldestRoute IS NULL AND DbCount IS NULL AND DbMs IS NULL AND QueryCount IS NULL AND QueryMs IS NULL AND QueryP95Ms IS NULL AND Extras IS NULL"
+				).Total ).toBe( 1 )
+			} )
+
+			it( "takes inFlight without a requests block, and with a count of zero", () => {
+				registerWith()
+				var body = TestSupport::heartbeat()
+				body.delete( "requests" )
+				body.inFlight = { count: 0 }
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				var beat = lastBeat()
+				expect( beat.InFlightCount ).toBe( 0 )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE InFlightOldestMs IS NULL AND RequestCount IS NULL" ).Total ).toBe( 1 )
+			} )
+
+			it( "ignores an optional field that is malformed and still takes the heartbeat", () => {
+				registerWith()
+				var body = TestSupport::heartbeat()
+				body.jvm.gcCount      = "many"
+				body.jvm.gcTimeMs     = -5
+				body.jvm.pools        = "G1"
+				body.inFlight         = [ 1, 2 ]
+				body.requests.dbCount = { n: 1 }
+				body.requests.dbMs    = "slow"
+				body.requests.slowest = { route: "GET /" }
+				body.queries          = "SELECT 1"
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				expect( variables.svc.db.row(
+					"SELECT COUNT(*) AS Total FROM Heartbeats WHERE GcCount IS NULL AND GcTimeMs IS NULL AND InFlightCount IS NULL AND DbCount IS NULL AND DbMs IS NULL AND QueryCount IS NULL AND Extras IS NULL"
+				).Total ).toBe( 1 )
+				expect( lastBeat().RequestCount ).toBe( 120 )
+
+				body = TestSupport::fullHeartbeat()
+				body.jvm.pools        = [ "eden", { usedBytes: 5 }, { name: "Old", usedBytes: "lots", maxBytes: -1 }, { name: "Eden", usedBytes: 7, maxBytes: 1e30 } ]
+				body.inFlight         = { count: "two", oldestMs: 9, oldestRoute: "GET /" }
+				body.requests.slowest = [ 7, { route: "GET /a" }, { route: "GET /b", durationMs: 900, status: "teapot", dbMs: -1, occurredAt: "yesterday" } ]
+				body.queries          = { count: -3, totalMs: [], p95Ms: 9, byDatasource: [ "main", { name: [ "x" ], count: 4 } ], slowest: [ { sql: "SELECT 1" }, { sql: { a: 1 }, durationMs: 12 } ] }
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				var beat   = lastBeat()
+				var extras = jsonDeserialize( beat.Extras )
+				expect( extras.pools ).toBe( [ { name: "Eden", usedBytes: 7 } ] )
+				expect( extras.slowRequests ).toBe( [ { route: "GET /b", durationMs: 900, at: TestSupport::T0 } ] )
+				expect( extras.datasources ).toBe( [ { name: "", count: 4 } ] )
+				expect( extras.slowQueries ).toBe( [ { datasource: "", durationMs: 12, at: TestSupport::T0 } ] )
+				expect( beat.QueryP95Ms ).toBe( 9 )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE Id = ? AND InFlightCount IS NULL AND InFlightOldestMs IS NULL AND QueryCount IS NULL AND QueryMs IS NULL", [ beat.Id ] ).Total ).toBe( 1 )
+			} )
+
+			it( "caps the lists and the text an agent sends", () => {
+				registerWith()
+				var body = TestSupport::fullHeartbeat()
+				body.jvm.pools             = []
+				body.requests.slowest      = []
+				body.queries.byDatasource  = []
+				body.queries.slowest       = []
+				for ( var i = 1; i <= 120; i++ ) {
+					body.jvm.pools.append( { name: "pool-#i#", usedBytes: i } )
+					body.requests.slowest.append( { route: "GET /r/#i#", durationMs: i } )
+					body.queries.byDatasource.append( { name: "ds-#i#", count: i } )
+					body.queries.slowest.append( { sql: repeatString( "x", 900 ), datasource: repeatString( "d", 400 ), route: repeatString( "r", 900 ), durationMs: i } )
+				}
+				body.inFlight.oldestRoute = repeatString( "r", 900 )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				var beat   = lastBeat()
+				var extras = jsonDeserialize( beat.Extras )
+				expect( extras.pools.len() ).toBe( 50 )
+				expect( extras.slowRequests.len() ).toBe( 20 )
+				expect( extras.datasources.len() ).toBe( 50 )
+				expect( extras.slowQueries.len() ).toBe( 20 )
+				expect( len( extras.slowQueries[ 1 ].sql ) ).toBe( 500 )
+				expect( len( extras.slowQueries[ 1 ].datasource ) ).toBe( 255 )
+				expect( len( extras.slowQueries[ 1 ].route ) ).toBe( 500 )
+				expect( len( beat.InFlightOldestRoute ) ).toBe( 500 )
+			} )
+
+			it( "records a deploy marker when a server registers with another startedAt or appVersion, and not the first time", () => {
+				var serverId = registerWith( { appVersion: "1.0.0" } )
+				expect( variables.svc.db.rows( "SELECT * FROM Deploys" ) ).toBeEmpty()
+
+				// the same start registering again, as after a 409
+				variables.svc.clock.advance( 60000 )
+				registerWith( { appVersion: "1.0.0" } )
+				expect( variables.svc.db.rows( "SELECT * FROM Deploys" ) ).toBeEmpty()
+
+				variables.svc.clock.advance( 60000 )
+				registerWith( { appVersion: "1.0.0", startedAt: "2026-12-03T20:01:55Z" } )
+				variables.svc.clock.advance( 60000 )
+				registerWith( { appVersion: "1.1.0", startedAt: "2026-12-03T20:01:55Z", agentVersion: "0.3.0" } )
+
+				var marks = variables.svc.db.rows( "SELECT * FROM Deploys ORDER BY Id" )
+				expect( marks.len() ).toBe( 2 )
+				expect( marks[ 1 ].ServerId ).toBe( serverId )
+				expect( marks[ 1 ].DeployedAt ).toBe( TestSupport::T0 + 120000 )
+				expect( marks[ 1 ].AppVersion ).toBe( "1.0.0" )
+				expect( marks[ 1 ].AgentVersion ).toBe( "0.1.0" )
+				expect( marks[ 2 ].DeployedAt ).toBe( TestSupport::T0 + 180000 )
+				expect( marks[ 2 ].AppVersion ).toBe( "1.1.0" )
+				expect( marks[ 2 ].AgentVersion ).toBe( "0.3.0" )
+			} )
+
+			it( "marks a restart of an agent that sends no appVersion", () => {
+				registerWith()
+				variables.svc.clock.advance( 60000 )
+				registerWith( { startedAt: "2026-12-03T20:00:58Z" } )
+				var marks = variables.svc.db.rows( "SELECT * FROM Deploys" )
+				expect( marks.len() ).toBe( 1 )
+				expect( marks[ 1 ].AppVersion ).toBe( "" )
+			} )
+
+			it( "gives the dashboard a server's deploy markers within the range drawn", () => {
+				var serverId = registerWith( { appVersion: "1.0.0" } )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				variables.svc.clock.advance( 2 * 3600000 )
+				registerWith( { appVersion: "1.1.0", startedAt: "2026-12-03T22:00:00Z" } )
+				variables.svc.clock.advance( 3 * 3600000 )
+				registerWith( { appVersion: "1.2.0", startedAt: "2026-12-04T01:00:00Z" } )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				variables.svc.clock.advance( 30 * 60000 )
+
+				var day = variables.app.inject( { url: "/api/ui/servers/#serverId#?range=24h", cookies: variables.session.cookies } ).json()
+				expect( day.deploys ).toBe( [
+					{ at: TestSupport::T0 + 2 * 3600000, appVersion: "1.1.0", agentVersion: "0.1.0" },
+					{ at: TestSupport::T0 + 5 * 3600000, appVersion: "1.2.0", agentVersion: "0.1.0" }
+				] )
+				var hour = variables.app.inject( { url: "/api/ui/servers/#serverId#?range=1h", cookies: variables.session.cookies } ).json()
+				expect( hour.deploys.len() ).toBe( 1 )
+				expect( hour.deploys[ 1 ].appVersion ).toBe( "1.2.0" )
+				expect( day.server.appVersion ).toBe( "1.2.0" )
+			} )
+
+			it( "shows the dashboard a server's new numbers", () => {
+				var serverId = registerWith( { appVersion: "2026.12.1" } )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::fullHeartbeat() )
+				variables.svc.clock.advance( 30000 )
+				var second = TestSupport::fullHeartbeat()
+				second.inFlight                         = { count: 5, oldestMs: 71250, oldestRoute: "GET /reports/:id" }
+				second.requests.slowest[ 1 ].durationMs = 9000
+				second.queries.slowest[ 1 ].durationMs  = 700
+				second.queries.byDatasource[ 1 ].p95Ms  = 100
+				second.queries.p95Ms                    = 100
+				TestSupport::ingest( variables.app, "/heartbeat", second )
+
+				var detail = detailOf( serverId )
+				expect( detail.server.appVersion ).toBe( "2026.12.1" )
+				expect( detail.server.latest.inFlightCount ).toBe( 5 )
+				expect( detail.server.latest.inFlightOldestMs ).toBe( 71250 )
+				expect( detail.server.latest.inFlightOldestRoute ).toBe( "GET /reports/:id" )
+				expect( detail.pools.len() ).toBe( 2 )
+				expect( detail.pools[ 2 ] ).toBe( { name: "G1 Old Gen", usedBytes: 209715200, maxBytes: 1073741824 } )
+
+				// both heartbeats in one 1-minute point
+				expect( detail.series.len() ).toBe( 1 )
+				expect( detail.series[ 1 ].gcTimeMs ).toBe( 82 )
+				expect( detail.series[ 1 ].gcCount ).toBe( 6 )
+				expect( detail.series[ 1 ].inFlight ).toBe( 5 )
+				expect( detail.series[ 1 ].queryCount ).toBe( 704 )
+				expect( detail.series[ 1 ].queryMs ).toBe( 4600 )
+
+				expect( detail.topRoutes[ 1 ].route ).toBe( "GET /api/feeds/:id" )
+				expect( detail.topRoutes[ 1 ].dbCount ).toBe( 600 )
+				expect( detail.topRoutes[ 1 ].dbMs ).toBe( 3800 )
+				expect( detail.topRoutes[ 2 ].keyExists( "dbMs" ) ).toBeFalse()
+
+				expect( detail.slowRequests.len() ).toBe( 4 )
+				expect( detail.slowRequests[ 1 ].durationMs ).toBe( 9000 )
+				expect( detail.slowRequests[ 2 ] ).toBe( { route: "GET /reports/:id", durationMs: 4210, status: 200, dbMs: 3900, dbCount: 12, at: TestSupport::T0 + 20000 } )
+
+				expect( detail.database.count ).toBe( 704 )
+				expect( detail.database.totalMs ).toBe( 4600 )
+				expect( detail.database.p95Ms ).toBe( 100 )
+				expect( detail.database.requestCount ).toBe( 680 )
+				expect( detail.database.requestMs ).toBe( 4201 )
+				expect( detail.database.datasources ).toBe( [ { name: "main", count: 700, totalMs: 4500, p95Ms: 100 }, { name: "", count: 4, totalMs: 100, p95Ms: 50 } ] )
+				expect( detail.database.slowest.len() ).toBe( 2 )
+				expect( detail.database.slowest[ 1 ].durationMs ).toBe( 1830 )
+				expect( detail.database.slowest[ 1 ].sql ).toBe( "SELECT * FROM feeds WHERE id = ?" )
+
+				var list = variables.app.inject( { url: "/api/ui/servers", cookies: variables.session.cookies } ).json()
+				expect( list.servers[ 1 ].appVersion ).toBe( "2026.12.1" )
+				expect( list.servers[ 1 ].latest.inFlightCount ).toBe( 5 )
+			} )
+
+			it( "gives the dashboard nothing new for an agent that sends none of the fields", () => {
+				var serverId = registerWith()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				var detail = detailOf( serverId )
+				expect( detail.server.keyExists( "appVersion" ) ).toBeFalse()
+				expect( detail.server.latest.keyExists( "inFlightCount" ) ).toBeFalse()
+				expect( detail.pools ).toBe( [] )
+				expect( detail.deploys ).toBe( [] )
+				expect( detail.slowRequests ).toBe( [] )
+				expect( detail.keyExists( "database" ) ).toBeFalse()
+				expect( detail.series[ 1 ].keyExists( "gcTimeMs" ) ).toBeFalse()
+				expect( detail.series[ 1 ].keyExists( "inFlight" ) ).toBeFalse()
+				expect( detail.series[ 1 ].keyExists( "queryCount" ) ).toBeFalse()
+				expect( detail.topRoutes[ 1 ] ).toBe( { route: "GET /api/feeds/:id", count: 100, errorCount: 2, p95Ms: 70 } )
+			} )
+
+			it( "prunes deploy markers with the heartbeats, and removes them with their server", () => {
+				var serverId = registerWith()
+				variables.svc.clock.advance( 86400000 )
+				registerWith( { startedAt: "2026-12-04T20:00:00Z" } )
+				variables.svc.clock.advance( 5 * 86400000 )
+				registerWith( { startedAt: "2026-12-09T20:00:00Z" } )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Deploys" ).Total ).toBe( 2 )
+
+				variables.svc.clock.advance( 3 * 86400000 )
+				expect( variables.svc.retention.prune().deploys ).toBe( 1 )
+				expect( variables.svc.db.row( "SELECT * FROM Deploys" ).DeployedAt ).toBe( TestSupport::T0 + 6 * 86400000 )
+
+				variables.svc.servers.remove( serverId )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Deploys" ).Total ).toBe( 0 )
+			} )
+
+		} )
+	}
+
+}

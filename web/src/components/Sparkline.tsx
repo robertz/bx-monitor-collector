@@ -25,13 +25,15 @@ interface Props {
    * in red at its foot, and `tone` "bad" makes the whole bar red.
    */
   bars?: { bucketMs: number; failed?: Point[]; tone?: 'bad' }
+  /** Moments to mark with a vertical line (a deploy, a restart); pointing at one reads its label. */
+  markers?: { at: number; label: string }[]
 }
 
 const W = 300
 const H = 56
 const PAD = 3
 
-export default function Sparkline({ label, points, from, to, gapMs, spanLabel, format, ceiling, bars }: Props) {
+export default function Sparkline({ label, points, from, to, gapMs, spanLabel, format, ceiling, bars, markers = [] }: Props) {
   const [hoverAt, setHoverAt] = useState<number | undefined>(undefined)
   const drawn = points.filter((p): p is { at: number; value: number } => p.value !== undefined && p.at >= from)
   if (!drawn.length) {
@@ -79,6 +81,17 @@ export default function Sparkline({ label, points, from, to, gapMs, spanLabel, f
     if (Math.abs(nearest.at - hoverAt) <= gapMs) hovered = nearest
   }
 
+  // a marker wins over the value beside it while the pointer is within a few pixels of its line
+  const marked = markers.filter((m) => m.at >= from && m.at <= to)
+  const reach = (to - from) * 0.012
+  const pointed =
+    hoverAt === undefined
+      ? undefined
+      : marked.reduce<{ at: number; label: string } | undefined>(
+          (best, m) => (Math.abs(m.at - hoverAt) <= reach && (!best || Math.abs(m.at - hoverAt) < Math.abs(best.at - hoverAt)) ? m : best),
+          undefined,
+        )
+
   function track(event: React.PointerEvent<SVGSVGElement>) {
     const box = event.currentTarget.getBoundingClientRect()
     if (box.width > 0) setHoverAt(from + ((event.clientX - box.left) / box.width) * (to - from))
@@ -88,7 +101,11 @@ export default function Sparkline({ label, points, from, to, gapMs, spanLabel, f
     <figure className="spark">
       <figcaption>
         <span>{label}</span>
-        {hovered ? (
+        {pointed ? (
+          <span>
+            {pointed.label} <span className="muted">· {clockTime(pointed.at, to - from > 86_400_000)}</span>
+          </span>
+        ) : hovered ? (
           <span>
             {format(hovered.value)} <span className="muted">· {clockTime(hovered.at, to - from > 86_400_000)}</span>
           </span>
@@ -102,7 +119,7 @@ export default function Sparkline({ label, points, from, to, gapMs, spanLabel, f
         viewBox={`0 0 ${W} ${H}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={`${label} over the last ${spanLabel}: latest ${format(last.value)}, peak ${format(peak)}`}
+        aria-label={`${label} over the last ${spanLabel}: latest ${format(last.value)}, peak ${format(peak)}${marked.length ? `; marked: ${marked.map((m) => m.label).join(', ')}` : ''}`}
         onPointerMove={track}
         onPointerDown={track}
         onPointerLeave={() => setHoverAt(undefined)}
@@ -144,7 +161,12 @@ export default function Sparkline({ label, points, from, to, gapMs, spanLabel, f
                 </g>
               ),
             )}
-        {hovered && (
+        {marked.map((m) => (
+          <line key={`${m.at}-${m.label}`} className="spark-marker" x1={x(m.at)} x2={x(m.at)} y1="0" y2={H}>
+            <title>{`${m.label}, ${clockTime(m.at, to - from > 86_400_000)}`}</title>
+          </line>
+        ))}
+        {hovered && !pointed && (
           <line className="spark-cursor" x1={x(hovered.at) + (bars ? barWidth / 2 : 0)} x2={x(hovered.at) + (bars ? barWidth / 2 : 0)} y1="0" y2={H} />
         )}
       </svg>

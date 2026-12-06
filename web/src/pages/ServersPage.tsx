@@ -284,13 +284,19 @@ function absenceLine(server: Server, now: number): string {
   return ''
 }
 
+function inFlightTitle(server: Server): string {
+  const { inFlightOldestMs, inFlightOldestRoute } = server.latest
+  if (inFlightOldestMs === undefined) return 'Requests that had started and not ended at the last heartbeat'
+  return `The oldest had been running ${duration(inFlightOldestMs / 1000)} at the last heartbeat${inFlightOldestRoute ? `: ${inFlightOldestRoute}` : ''}`
+}
+
 function ServerCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
   const talking = isTalking(server)
   const uptime = uptimeOf(server, now)
   const requests = hours(server.recent?.requests)
   const failed = hours(server.recent?.errors)
   const failedShare = requests.lastTotal > 0 ? failed.lastTotal / requests.lastTotal : 0
-  const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms } = server.latest
+  const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms, inFlightCount } = server.latest
   const heap = heapFraction(server)
   // a server that says it is degraded or down is trouble even while its heartbeats arrive
   const tone = server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
@@ -334,7 +340,15 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
       </dl>
       <div className="card-trend">
         <div className="card-trend-head">
-          <span>Requests, last hour</span>
+          <span>
+            Requests, last hour
+            {server.state === 'online' && inFlightCount !== undefined && inFlightCount > 0 && (
+              <span className="card-trend-few" title={inFlightTitle(server)}>
+                {' '}
+                · {count(inFlightCount)} in flight
+              </span>
+            )}
+          </span>
           <span className="card-trend-total">
             {failed.lastTotal > 0 && (
               <span

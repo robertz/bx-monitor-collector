@@ -4,8 +4,9 @@ import services.Values;
 /**
  * Tells the outside world when something changes: a server is lost or back, a
  * check starts or stops failing, an error appears that hasn't been seen before
- * (or returns after being resolved). check() runs on a schedule and compares
- * what is true now with what AlertStates says was last announced.
+ * (or returns after being resolved), a number crosses the threshold set for
+ * it or comes back. check() runs on a schedule and compares what is true now
+ * with what AlertStates says was last announced.
  *
  * The first time a server or check is seen nothing is sent: that is the
  * baseline. A change is remembered only once its message has gone out, so one
@@ -21,15 +22,18 @@ class {
 	property name="sender";
 	property name="publicUrl" type="string";
 	property name="quietUntil" type="numeric";
+	property name="limits" type="struct";
 
 	static {
 		// errors named in one message; the rest are counted
 		MAX_LISTED = 5
 		// error groups announced in one run
 		MAX_GROUPS = 500
+		// the thresholds, in the order they are looked at; each is off unless its limit is above 0
+		THRESHOLDS = [ "heap", "p95", "inFlight" ]
 	}
 
-	function init( required db, required servers, required clock, required sender, string publicUrl = "", numeric startGraceMs = 0 ) {
+	function init( required db, required servers, required clock, required sender, string publicUrl = "", numeric startGraceMs = 0, struct thresholds = {} ) {
 		variables.db        = arguments.db
 		variables.servers   = arguments.servers
 		variables.clock     = arguments.clock
@@ -38,6 +42,11 @@ class {
 		// After the collector has been down every server looks lost until its agent
 		// gets through again, and an agent backs off for up to five minutes.
 		variables.quietUntil = arguments.clock.now() + arguments.startGraceMs
+		variables.limits     = {
+			heap     : val( arguments.thresholds.heapPercent ?: 0 ),
+			p95      : val( arguments.thresholds.p95Ms ?: 0 ),
+			inFlight : val( arguments.thresholds.inFlightSec ?: 0 )
+		}
 		return this
 	}
 
@@ -54,6 +63,7 @@ class {
 			var state = Status::compute( row, now )
 			watchServer( row, state, now, known, seen, sent )
 			watchChecks( row, state, now, known, seen, sent )
+			watchThresholds( row, state, now, known, seen, sent )
 		}
 		for ( var key in known ) {
 			if ( !seen.keyExists( key ) ) {
@@ -132,6 +142,100 @@ class {
 				remember( key, condition, arguments.now )
 			}
 		}
+	}
+
+	/**
+	 * A threshold is crossed once a server's last two heartbeats are both over
+	 * it, so one bad sample is not an alert, and it has recovered as soon as
+	 * the latest is not. With the latest over and the one before not, nothing
+	 * has changed yet.
+	 */
+	private void function watchThresholds( required struct row, required string state, required numeric now, required struct known, required struct seen, required array sent ) {
+		var watched = static.THRESHOLDS.filter( ( name ) => variables.limits[ name ] > 0 )
+		if ( !watched.len() ) {
+			return
+		}
+		var prefix = "threshold:" & arguments.row.Id & ":"
+		// like its checks, only an online server's numbers are news
+		if ( arguments.state != "online" ) {
+			for ( var name in watched ) {
+				if ( arguments.known.keyExists( prefix & name ) ) {
+					arguments.seen[ prefix & name ] = true
+				}
+			}
+			return
+		}
+		var beats = variables.db.rows(
+			"SELECT HeapUsed, HeapMax, P95Ms, InFlightCount, InFlightOldestMs, InFlightOldestRoute FROM Heartbeats
+			WHERE ServerId = ? ORDER BY ReceivedAt DESC, Id DESC LIMIT 2",
+			[ arguments.row.Id ]
+		)
+		for ( var name in watched ) {
+			var key   = prefix & name
+			var limit = variables.limits[ name ]
+			arguments.seen[ key ] = true
+			var readings = beats.map( ( beat ) => reading( name, beat ) )
+			var latest   = readings.len() ? readings[ 1 ] : -1
+			var over     = readings.filter( ( value ) => value > limit ).len()
+			var before   = arguments.known[ key ] ?: ""
+			var condition = before
+			if ( latest <= limit ) {
+				condition = "ok"
+			} else if ( over == 2 ) {
+				condition = "over"
+			} else if ( !len( before ) ) {
+				condition = "ok"
+			}
+			if ( before == condition ) {
+				continue
+			}
+			var event   = ""
+			var message = ""
+			if ( condition == "over" && before == "ok" ) {
+				event   = "threshold.exceeded"
+				message = "#label( arguments.row )#: #exceeded( name, latest, limit, beats[ 1 ] )#"
+			} else if ( condition == "ok" && before == "over" ) {
+				event   = "threshold.recovered"
+				message = "#label( arguments.row )#: #cleared( name, limit )#"
+			}
+			var extra = { threshold: { name: name, value: max( latest, 0 ), limit: limit } }
+			if ( !len( event ) || deliver( event, arguments.row, message, extra, arguments.now, arguments.sent ) ) {
+				remember( key, condition, arguments.now )
+			}
+		}
+	}
+
+	/** What a heartbeat says for a threshold, in the threshold's unit; -1 when it doesn't say. */
+	private numeric function reading( required string name, required struct beat ) {
+		var b = arguments.beat
+		if ( arguments.name == "heap" ) {
+			return len( b.HeapUsed ?: "" ) && len( b.HeapMax ?: "" ) && b.HeapMax > 0 ? round( b.HeapUsed / b.HeapMax * 100 ) : -1
+		}
+		if ( arguments.name == "p95" ) {
+			return len( b.P95Ms ?: "" ) ? round( b.P95Ms ) : -1
+		}
+		return len( b.InFlightCount ?: "" ) && b.InFlightCount > 0 && len( b.InFlightOldestMs ?: "" ) ? int( b.InFlightOldestMs / 1000 ) : -1
+	}
+
+	private string function exceeded( required string name, required numeric value, required numeric limit, required struct beat ) {
+		if ( arguments.name == "heap" ) {
+			return "heap is at #arguments.value#% of its maximum, above the #arguments.limit#% limit."
+		}
+		if ( arguments.name == "p95" ) {
+			return "p95 is #arguments.value# ms, above the #arguments.limit# ms limit."
+		}
+		var route = arguments.beat.InFlightOldestRoute ?: ""
+		return "a request has been running for #arguments.value# s#len( route ) ? ' (' & left( route, 200 ) & ')' : ''#, above the #arguments.limit# s limit."
+	}
+
+	private string function cleared( required string name, required numeric limit ) {
+		if ( arguments.name == "heap" ) {
+			return "heap is back under #arguments.limit#%."
+		}
+		if ( arguments.name == "p95" ) {
+			return "p95 is back under #arguments.limit# ms."
+		}
+		return "no request has been running longer than #arguments.limit# s."
 	}
 
 	/** One message per server for its error groups not announced yet; muted ones wait until they're unmuted. */

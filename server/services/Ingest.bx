@@ -23,6 +23,12 @@ class {
 		MAX_MODULES        = 500
 		MAX_CHECKS         = 200
 		MAX_ROUTES         = 500
+		MAX_POOLS          = 50
+		MAX_DATASOURCES    = 50
+		// the protocol has an agent send five of each; a few more are taken
+		MAX_SLOWEST        = 20
+		MAX_ROUTE          = 500
+		MAX_SQL            = 500
 		MAX_MESSAGE        = 4000
 		MAX_DETAIL         = 16000
 		MAX_STACK_TRACE    = 64000
@@ -74,6 +80,7 @@ class {
 			runtimeType          : static.RUNTIME_TYPES.contains( runtimeType ) ? runtimeType : "unknown",
 			modules              : modulesOf( Values::list( p, "modules" ) ),
 			agentVersion         : Values::str( p, "agentVersion", 50 ),
+			appVersion           : Values::str( p, "appVersion", 100 ),
 			startedAt            : Values::epochMs( p.startedAt ?: "", 0 ),
 			heartbeatIntervalSec : variables.heartbeatIntervalSec
 		}
@@ -107,6 +114,10 @@ class {
 		// optional: only agents that see request events send it
 		var hasRequests = isStruct( p.requests ?: "" )
 		var requests    = hasRequests ? p.requests : {}
+		// the optional fields: each is stored when it is there and well formed, and never a reason to refuse the heartbeat
+		var inFlight    = Values::sub( p, "inFlight" )
+		var counted     = len( Values::whole( inFlight, "count" ) ) > 0
+		var queries     = Values::sub( p, "queries" )
 		var reported    = Values::list( p, "errors" ).filter( ( e ) => isStruct( e ) ).map( ( e ) => errorOf( e, now ) )
 		var beat = {
 			status             : status,
@@ -123,7 +134,18 @@ class {
 			checks             : checks,
 			routes             : capped( Values::list( requests, "byRoute" ).filter( ( r ) => isStruct( r ) ), static.MAX_ROUTES ),
 			reportedErrorCount : reported.len(),
-			droppedErrors      : Values::count( p, "droppedErrors" )
+			droppedErrors      : Values::count( p, "droppedErrors" ),
+			gcCount            : Values::whole( jvm, "gcCount" ),
+			gcTimeMs           : Values::amount( jvm, "gcTimeMs" ),
+			inFlightCount      : Values::whole( inFlight, "count" ),
+			inFlightOldestMs   : counted ? Values::amount( inFlight, "oldestMs" ) : "",
+			inFlightOldestRoute: counted ? Values::str( inFlight, "oldestRoute", static.MAX_ROUTE ) : "",
+			dbCount            : Values::whole( requests, "dbCount" ),
+			dbMs               : Values::amount( requests, "dbMs" ),
+			queryCount         : Values::whole( queries, "count" ),
+			queryMs            : Values::amount( queries, "totalMs" ),
+			queryP95Ms         : Values::amount( queries, "p95Ms" ),
+			extras             : extrasOf( jvm, requests, queries, now )
 		}
 
 		var servers    = variables.servers
@@ -192,6 +214,94 @@ class {
 			context     : isStruct( context ) ? context : {},
 			occurredAt  : Values::epochMs( arguments.e.occurredAt ?: "", arguments.now )
 		}
+	}
+
+	/** The optional lists of a heartbeat, each cut to its cap and to the fields the protocol names; a list that is empty is left out. */
+	private struct function extrasOf( required struct jvm, required struct requests, required struct queries, required numeric now ) {
+		var at     = arguments.now
+		var extras = [ : ]
+		var lists  = [
+			pools        : capped( wellFormed( Values::list( arguments.jvm, "pools" ).map( ( pool ) => poolOf( pool ) ) ), static.MAX_POOLS ),
+			slowRequests : capped( wellFormed( Values::list( arguments.requests, "slowest" ).map( ( entry ) => slowRequestOf( entry, at ) ) ), static.MAX_SLOWEST ),
+			datasources  : capped( wellFormed( Values::list( arguments.queries, "byDatasource" ).map( ( entry ) => datasourceOf( entry ) ) ), static.MAX_DATASOURCES ),
+			slowQueries  : capped( wellFormed( Values::list( arguments.queries, "slowest" ).map( ( entry ) => slowQueryOf( entry, at ) ) ), static.MAX_SLOWEST )
+		]
+		for ( var name in lists ) {
+			if ( lists[ name ].len() ) {
+				extras[ name ] = lists[ name ]
+			}
+		}
+		return extras
+	}
+
+	private array function wellFormed( required array items ) {
+		return arguments.items.filter( ( item ) => !item.isEmpty() )
+	}
+
+	/** {} for an entry that can't be used. */
+	private struct function poolOf( any pool ) {
+		if ( !isStruct( arguments.pool ) || !len( Values::str( arguments.pool, "name" ) ) || !len( Values::whole( arguments.pool, "usedBytes" ) ) ) {
+			return {}
+		}
+		var limit = Values::whole( arguments.pool, "maxBytes" )
+		return withOptional(
+			[ name: Values::str( arguments.pool, "name" ), usedBytes: Values::whole( arguments.pool, "usedBytes" ) ],
+			// a pool with no limit has none: the JVM's -1 for it is dropped like a missing one
+			{ maxBytes: len( limit ) && limit > 0 ? limit : "" }
+		)
+	}
+
+	private struct function slowRequestOf( any entry, required numeric now ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::amount( arguments.entry, "durationMs" ) ) ) {
+			return {}
+		}
+		var status = Values::whole( arguments.entry, "status" )
+		var found  = withOptional(
+			[ route: Values::str( arguments.entry, "route", static.MAX_ROUTE ), durationMs: Values::amount( arguments.entry, "durationMs" ) ],
+			{
+				status  : len( status ) && status >= 100 && status <= 599 ? status : "",
+				dbMs    : Values::amount( arguments.entry, "dbMs" ),
+				dbCount : Values::whole( arguments.entry, "dbCount" )
+			}
+		)
+		found.at = Values::epochMs( arguments.entry.occurredAt ?: "", arguments.now )
+		return found
+	}
+
+	private struct function datasourceOf( any entry ) {
+		if ( !isStruct( arguments.entry ) ) {
+			return {}
+		}
+		return withOptional(
+			[ name: Values::str( arguments.entry, "name" ) ],
+			{
+				count   : Values::whole( arguments.entry, "count" ),
+				totalMs : Values::amount( arguments.entry, "totalMs" ),
+				p95Ms   : Values::amount( arguments.entry, "p95Ms" )
+			}
+		)
+	}
+
+	private struct function slowQueryOf( any entry, required numeric now ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::amount( arguments.entry, "durationMs" ) ) ) {
+			return {}
+		}
+		var found = withOptional(
+			[ datasource: Values::str( arguments.entry, "datasource" ), durationMs: Values::amount( arguments.entry, "durationMs" ) ],
+			{ sql: Values::str( arguments.entry, "sql", static.MAX_SQL ), route: Values::str( arguments.entry, "route", static.MAX_ROUTE ) }
+		)
+		found.at = Values::epochMs( arguments.entry.occurredAt ?: "", arguments.now )
+		return found
+	}
+
+	/** `target` with each of `optional` that has a value. */
+	private struct function withOptional( required struct target, required struct optional ) {
+		for ( var key in arguments.optional ) {
+			if ( len( arguments.optional[ key ] ) ) {
+				arguments.target[ key ] = arguments.optional[ key ]
+			}
+		}
+		return arguments.target
 	}
 
 	private array function strings( required array items, required numeric maxItems, required numeric maxLength ) {

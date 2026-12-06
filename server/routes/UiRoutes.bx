@@ -134,7 +134,9 @@ class {
 			}
 			var range = static.rangeFor( req.query.range ?: "", heartbeats.oldestSince( row.Id, now - static.DAY_MS ), now )
 			var span  = static.RANGES[ range ]
-			res.json( {
+			var work  = heartbeats.workload( row.Id, now - static.HOUR_MS )
+			var extras = Values::json( row.Extras ?: "", {} )
+			res.json( Values::compact( {
 				now          : now,
 				server       : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ), heartbeats.droppedCountsSince( now - static.DAY_MS )[ row.Id ] ?: 0 ),
 				checks       : Values::json( row.Checks ?: "", [] ),
@@ -144,8 +146,13 @@ class {
 				bucketMs     : span.bucketMs,
 				checkTrouble : heartbeats.checkTrouble( row.Id, now - span.ms, span.bucketMs ),
 				topRoutes    : heartbeats.topRoutes( row.Id, now - static.HOUR_MS ),
-				errorGroups  : errors.groups( { serverId: row.Id, state: "open", limit: 20 } )
-			} )
+				errorGroups  : errors.groups( { serverId: row.Id, state: "open", limit: 20 } ),
+				// from the protocol's optional fields: empty, or left out, for a server that doesn't send them
+				pools        : isStruct( extras ) ? Values::list( extras, "pools" ) : [],
+				deploys      : servers.deploysSince( row.Id, now - span.ms ),
+				slowRequests : work.slowRequests,
+				database     : work.database ?: javacast( "null", "" )
+			} ) )
 		} )
 
 		arguments.router.delete( "/servers/:id", ( req, res ) => {
