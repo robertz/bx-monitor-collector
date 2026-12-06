@@ -1695,6 +1695,26 @@ a.some-errors {
   white-space: nowrap;
 }
 
+.grid-compact {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: 0.7rem;
+}
+
+.compact-card {
+  gap: 0.55rem;
+  padding: 0.85rem 0.95rem 0.75rem;
+}
+
+.compact-card .facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.compact-card .card-absence {
+  padding: 0.3rem 0.6rem;
+}
+
 .card-host {
   margin: 0.15rem 0 0;
   font-family: var(--font-mono);

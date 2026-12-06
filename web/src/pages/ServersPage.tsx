@@ -42,12 +42,15 @@ function errorNote(server: Server): string {
 }
 
 const VIEW_KEY = 'bxmonitor.serversView'
+const VIEWS = { cards: 'Cards', compact: 'Compact', table: 'Table' } as const
+type ViewName = keyof typeof VIEWS
 
-function storedView(): string | null {
+function storedView(): ViewName {
   try {
-    return localStorage.getItem(VIEW_KEY)
+    const stored = localStorage.getItem(VIEW_KEY) ?? ''
+    return Object.hasOwn(VIEWS, stored) ? (stored as ViewName) : 'cards'
   } catch {
-    return null
+    return 'cards'
   }
 }
 
@@ -70,7 +73,7 @@ export default function ServersPage() {
   const servers = useServers()
   const now = useCollectorNow(servers.data?.now, servers.dataUpdatedAt)
   const [params, setParams] = useSearchParams()
-  const [view, setView] = useState<'cards' | 'table'>(() => (storedView() === 'table' ? 'table' : 'cards'))
+  const [view, setView] = useState<ViewName>(storedView)
   const environment = params.get('env') ?? ''
   const tag = params.get('tag') ?? ''
   const search = params.get('q') ?? ''
@@ -128,7 +131,7 @@ export default function ServersPage() {
     setParams(next, { replace: true })
   }
 
-  function choose(next: 'cards' | 'table') {
+  function choose(next: ViewName) {
     try {
       localStorage.setItem(VIEW_KEY, next)
     } catch {
@@ -188,12 +191,11 @@ export default function ServersPage() {
           </select>
         </label>
         <div className="segmented" role="group" aria-label="Layout">
-          <button type="button" aria-pressed={view === 'cards'} onClick={() => choose('cards')}>
-            Cards
-          </button>
-          <button type="button" aria-pressed={view === 'table'} onClick={() => choose('table')}>
-            Table
-          </button>
+          {(Object.keys(VIEWS) as ViewName[]).map((name) => (
+            <button key={name} type="button" aria-pressed={view === name} onClick={() => choose(name)}>
+              {VIEWS[name]}
+            </button>
+          ))}
         </div>
         {tags.length > 0 && (
           <div className="tag-filter" role="group" aria-label="Filter by tag">
@@ -220,16 +222,19 @@ export default function ServersPage() {
             Clear filters
           </button>
         </p>
-      ) : view === 'cards' ? (
-        <ul className="grid">
-          {shown.map((server) => (
-            <li key={server.id}>
-              <ServerCard server={server} now={now} showHost={(named.get(server.name) ?? 0) > 1} />
-            </li>
-          ))}
-        </ul>
-      ) : (
+      ) : view === 'table' ? (
         <ServerTable servers={shown} now={now} />
+      ) : (
+        <ul className={view === 'compact' ? 'grid grid-compact' : 'grid'}>
+          {shown.map((server) => {
+            const Card = view === 'compact' ? CompactCard : ServerCard
+            return (
+              <li key={server.id}>
+                <Card server={server} now={now} showHost={(named.get(server.name) ?? 0) > 1} />
+              </li>
+            )
+          })}
+        </ul>
       )}
     </>
   )
@@ -290,6 +295,55 @@ function inFlightTitle(server: Server): string {
   return `The oldest had been running ${duration(inFlightOldestMs / 1000)} at the last heartbeat${inFlightOldestRoute ? `: ${inFlightOldestRoute}` : ''}`
 }
 
+/** A server that says it is degraded or down is trouble even while its heartbeats arrive. */
+function toneOf(server: Server): string {
+  return server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
+}
+
+function CompactCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
+  const talking = isTalking(server)
+  const { cpuLoad, p95Ms } = server.latest
+  const heap = heapFraction(server)
+  const absence = absenceLine(server, now)
+  const dim = talking ? undefined : 'muted'
+  return (
+    <article className={`card toned server-card compact-card tone-${toneOf(server)}`}>
+      <div className="server-card-head">
+        <div className="server-card-title">
+          <h2>
+            <Link className="card-link" to={`/servers/${server.id}`}>
+              {server.name}
+            </Link>
+          </h2>
+          {showHost && server.host && <p className="card-host">{server.host}</p>}
+        </div>
+        <StatusPill state={server.state} reported={server.reportedStatus} />
+      </div>
+      {absence && <p className="card-absence">{absence}</p>}
+      <dl className="facts" aria-label={talking ? 'Now' : 'When last reported'}>
+        <div>
+          <dt>Heap</dt>
+          <dd className={dim}>{heap < 0 ? '—' : percent(heap)}</dd>
+        </div>
+        <div>
+          <dt>CPU</dt>
+          <dd className={dim}>{cpuLoad === undefined ? '—' : percent(cpuLoad)}</dd>
+        </div>
+        <div>
+          <dt>p95</dt>
+          <dd className={dim}>{p95Ms === undefined ? '—' : millis(p95Ms)}</dd>
+        </div>
+        <div>
+          <dt>Errors, 24 h</dt>
+          <dd>
+            <ErrorsLink server={server} />
+          </dd>
+        </div>
+      </dl>
+    </article>
+  )
+}
+
 function ServerCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
   const talking = isTalking(server)
   const uptime = uptimeOf(server, now)
@@ -298,8 +352,7 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
   const failedShare = requests.lastTotal > 0 ? failed.lastTotal / requests.lastTotal : 0
   const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms, inFlightCount } = server.latest
   const heap = heapFraction(server)
-  // a server that says it is degraded or down is trouble even while its heartbeats arrive
-  const tone = server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
+  const tone = toneOf(server)
   const absence = absenceLine(server, now)
   return (
     <article className={`card toned server-card tone-${tone}${talking ? '' : ' is-quiet'}`}>
