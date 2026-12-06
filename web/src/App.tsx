@@ -43,8 +43,9 @@ export default function App() {
 
   async function signOut() {
     await logout().catch(() => {})
-    queryClient.clear()
-    await queryClient.invalidateQueries({ queryKey: sessionKey })
+    // the session entry stays: clearing the whole cache takes it from under this component, which then never hears the session ended
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== sessionKey[0] })
+    await queryClient.resetQueries({ queryKey: sessionKey })
   }
 
   return (
