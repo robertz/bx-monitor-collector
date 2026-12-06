@@ -823,6 +823,15 @@ td:last-child {
   padding-right: 0;
 }
 
+.route-cell {
+  min-width: 10rem;
+  overflow-wrap: normal;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
 .num {
   text-align: right;
   font-variant-numeric: tabular-nums;

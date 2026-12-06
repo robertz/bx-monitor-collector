@@ -4,6 +4,7 @@ import { ApiError } from '../api/client'
 import { useRemoveServer, useServer } from '../api/hooks'
 import type { RangeName, RouteStats, Server } from '../api/types'
 import ErrorType from '../components/ErrorType'
+import RouteName from '../components/RouteName'
 import Sparkline from '../components/Sparkline'
 import StatusPill from '../components/StatusPill'
 import StatusStrip from '../components/StatusStrip'
@@ -393,88 +394,92 @@ export default function ServerDetailPage() {
         {topRoutes.length === 0 ? (
           <p className="muted">No request data in the last hour. A server only sends it when it sees request events.</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Route</th>
-                {sortHead('count', 'Requests')}
-                {sortHead('errorCount', 'Errors')}
-                {sortHead('errorRate', 'Error rate')}
-                {sortHead('p95Ms', 'p95, worst')}
-                {routesHaveDb && sortHead('dbMs', 'DB per request')}
-              </tr>
-            </thead>
-            <tbody>
-              {routes.map((route) => (
-                <tr key={route.route}>
-                  <td className="mono">
-                    {route.route}
-                    <span className="route-share" aria-hidden="true">
-                      <span style={{ width: `${Math.max((route.count / busiest) * 100, 1)}%` }} />
-                      {route.errorCount > 0 && <span className="route-failed" style={{ width: `${Math.max((route.errorCount / busiest) * 100, 0.6)}%` }} />}
-                    </span>
-                  </td>
-                  <td className="num">{count(route.count)}</td>
-                  <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
-                  <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
-                  <td
-                    className="num"
-                    title="95% of requests took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time."
-                  >
-                    ≤ {millis(route.p95Ms)}
-                  </td>
-                  {routesHaveDb && (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Route</th>
+                  {sortHead('count', 'Requests')}
+                  {sortHead('errorCount', 'Errors')}
+                  {sortHead('errorRate', 'Error rate')}
+                  {sortHead('p95Ms', 'p95, worst')}
+                  {routesHaveDb && sortHead('dbMs', 'DB per request')}
+                </tr>
+              </thead>
+              <tbody>
+                {routes.map((route) => (
+                  <tr key={route.route}>
+                    <td className="mono route-cell">
+                      <RouteName route={route.route} />
+                      <span className="route-share" aria-hidden="true">
+                        <span style={{ width: `${Math.max((route.count / busiest) * 100, 1)}%` }} />
+                        {route.errorCount > 0 && <span className="route-failed" style={{ width: `${Math.max((route.errorCount / busiest) * 100, 0.6)}%` }} />}
+                      </span>
+                    </td>
+                    <td className="num">{count(route.count)}</td>
+                    <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
+                    <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
                     <td
                       className="num"
-                      title={
-                        route.dbMs === undefined
-                          ? 'No queries seen for this route in the last hour.'
-                          : `${route.dbCount === undefined ? '' : `${plural(route.dbCount, 'query', 'queries')}, `}${millis(route.dbMs)} in the database in the last hour.`
-                      }
+                      title="95% of requests took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time."
                     >
-                      {route.dbMs === undefined || route.count === 0 ? '—' : millis(route.dbMs / route.count)}
+                      ≤ {millis(route.p95Ms)}
                     </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    {routesHaveDb && (
+                      <td
+                        className="num"
+                        title={
+                          route.dbMs === undefined
+                            ? 'No queries seen for this route in the last hour.'
+                            : `${route.dbCount === undefined ? '' : `${plural(route.dbCount, 'query', 'queries')}, `}${millis(route.dbMs)} in the database in the last hour.`
+                        }
+                      >
+                        {route.dbMs === undefined || route.count === 0 ? '—' : millis(route.dbMs / route.count)}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
       {slowRequests.length > 0 && (
         <section className="card">
           <h2>Slowest requests, last hour</h2>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Route</th>
-                <th scope="col" className="num">
-                  Took
-                </th>
-                <th scope="col" className="num">
-                  Status
-                </th>
-                <th scope="col" className="num">
-                  In the database
-                </th>
-                <th scope="col">When</th>
-              </tr>
-            </thead>
-            <tbody>
-              {slowRequests.map((slow, i) => (
-                <tr key={`${slow.at}-${slow.route}-${i}`}>
-                  <td className="mono">{slow.route || <span className="muted">—</span>}</td>
-                  <td className="num">{millis(slow.durationMs)}</td>
-                  <td className={`num${slow.status !== undefined && slow.status >= 500 ? ' has-errors' : ''}`}>{slow.status ?? '—'}</td>
-                  <td className="num" title={slow.dbCount === undefined ? undefined : plural(slow.dbCount, 'query', 'queries')}>
-                    {slow.dbMs === undefined ? '—' : millis(slow.dbMs)}
-                  </td>
-                  <td className="nowrap">{ago(now - slow.at)}</td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Route</th>
+                  <th scope="col" className="num">
+                    Took
+                  </th>
+                  <th scope="col" className="num">
+                    Status
+                  </th>
+                  <th scope="col" className="num">
+                    In the database
+                  </th>
+                  <th scope="col">When</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {slowRequests.map((slow, i) => (
+                  <tr key={`${slow.at}-${slow.route}-${i}`}>
+                    <td className="mono route-cell">{slow.route ? <RouteName route={slow.route} /> : <span className="muted">—</span>}</td>
+                    <td className="num">{millis(slow.durationMs)}</td>
+                    <td className={`num${slow.status !== undefined && slow.status >= 500 ? ' has-errors' : ''}`}>{slow.status ?? '—'}</td>
+                    <td className="num" title={slow.dbCount === undefined ? undefined : plural(slow.dbCount, 'query', 'queries')}>
+                      {slow.dbMs === undefined ? '—' : millis(slow.dbMs)}
+                    </td>
+                    <td className="nowrap">{ago(now - slow.at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
@@ -545,30 +550,32 @@ export default function ServerDetailPage() {
           {database.slowest.length > 0 && (
             <>
               <h2 className="spaced">Slowest queries</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Query</th>
-                    <th scope="col">Datasource</th>
-                    <th scope="col" className="num">
-                      Took
-                    </th>
-                    <th scope="col">Route</th>
-                    <th scope="col">When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {database.slowest.map((query, i) => (
-                    <tr key={`${query.at}-${i}`}>
-                      <td className="mono">{query.sql || <span className="muted">not sent</span>}</td>
-                      <td className="mono">{query.datasource || <span className="muted">—</span>}</td>
-                      <td className="num">{millis(query.durationMs)}</td>
-                      <td className="mono">{query.route || <span className="muted">—</span>}</td>
-                      <td className="nowrap">{ago(now - query.at)}</td>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Query</th>
+                      <th scope="col">Datasource</th>
+                      <th scope="col" className="num">
+                        Took
+                      </th>
+                      <th scope="col">Route</th>
+                      <th scope="col">When</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {database.slowest.map((query, i) => (
+                      <tr key={`${query.at}-${i}`}>
+                        <td className="mono">{query.sql || <span className="muted">not sent</span>}</td>
+                        <td className="mono">{query.datasource || <span className="muted">—</span>}</td>
+                        <td className="num">{millis(query.durationMs)}</td>
+                        <td className="mono route-cell">{query.route ? <RouteName route={query.route} /> : <span className="muted">—</span>}</td>
+                        <td className="nowrap">{ago(now - query.at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </>
           )}
         </section>
