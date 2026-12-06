@@ -824,8 +824,15 @@ td:last-child {
 }
 
 .route-cell {
-  min-width: 10rem;
   overflow-wrap: normal;
+}
+
+.route-cell:first-child {
+  min-width: 10rem;
+}
+
+.sql-cell {
+  min-width: 18rem;
 }
 
 .table-scroll {

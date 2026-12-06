@@ -566,7 +566,7 @@ export default function ServerDetailPage() {
                   <tbody>
                     {database.slowest.map((query, i) => (
                       <tr key={`${query.at}-${i}`}>
-                        <td className="mono">{query.sql || <span className="muted">not sent</span>}</td>
+                        <td className="mono sql-cell">{query.sql || <span className="muted">not sent</span>}</td>
                         <td className="mono">{query.datasource || <span className="muted">—</span>}</td>
                         <td className="num">{millis(query.durationMs)}</td>
                         <td className="mono route-cell">{query.route ? <RouteName route={query.route} /> : <span className="muted">—</span>}</td>
