@@ -29,7 +29,7 @@ RUN rm -rf /app/* /app/.[!.]*
 # Each at a version, so a rebuild never changes one underneath: without one,
 # install-bx-module takes whatever ForgeBox has that day. Both database
 # drivers are installed; MONITOR_DB_DRIVER picks one at start.
-ARG BOXLANG_MODULES=boxlang-express@0.2.32,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8,bx-monitor@0.2.2
+ARG BOXLANG_MODULES=boxlang-express@0.2.32,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8,bx-monitor@0.3.0
 RUN install-bx-module "$BOXLANG_MODULES" --local
 
 COPY server/server.bxs server/start.sh server/.boxlang.json ./
