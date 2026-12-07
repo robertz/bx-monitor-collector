@@ -399,19 +399,24 @@ function CompactCard({ server, now, showHost }: { server: Server; now: number; s
       <p className="tile-line">
         {absence || (
           <>
-            <span className="tile-state">{unwell ? `Reports ${server.reportedStatus}` : 'Healthy'}</span> · <b>{count(requests.lastTotal)}</b> req/h
+            <span className="tile-part">{unwell ? `Reports ${server.reportedStatus}` : 'Healthy'} ·</span>{' '}
+            <span className="tile-part">
+              <b>{count(requests.lastTotal)}</b> req/h ·
+            </span>{' '}
             {p95Ms !== undefined && (
               <>
-                {' '}
-                · p95 <b>{millis(p95Ms)}</b>
+                <span className="tile-part">
+                  p95 <b>{millis(p95Ms)}</b> ·
+                </span>{' '}
               </>
-            )}{' '}
-            ·{' '}
-            <b>
-              <ErrorsLink server={server} bare />
-            </b>{' '}
-            {server.errors24h === 1 ? 'error' : 'errors'} today
-            {note && <span className="strip-note"> ({note})</span>}
+            )}
+            <span className="tile-part">
+              <b>
+                <ErrorsLink server={server} bare />
+              </b>{' '}
+              {server.errors24h === 1 ? 'error' : 'errors'} today
+              {note && <span className="strip-note"> ({note})</span>}
+            </span>
           </>
         )}
       </p>
