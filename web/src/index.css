@@ -1802,13 +1802,123 @@ a.some-errors {
   gap: 0.7rem;
 }
 
-.compact-card {
+.tile {
   gap: 0.5rem;
-  padding: 0.8rem 0.95rem 0.5rem 1.2rem;
+  padding: 0.85rem 1rem 0.9rem;
 }
 
-.compact-card .stat-strip {
-  border-bottom: 0;
+.tile::before {
+  display: none;
+}
+
+.tile:not(.tone-online) {
+  border-color: color-mix(in srgb, var(--tone, var(--idle-solid)) 45%, var(--line));
+}
+
+.tile-head {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.tile-head h2 {
+  flex: 1;
+  min-width: 0;
+}
+
+.tile-dot {
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--tone, var(--idle-solid));
+}
+
+.tone-online .tile-dot {
+  background: var(--idle-solid);
+}
+
+/* grey means well, so a server that was shut down gets a ring to tell it from one that is running */
+.tone-stopped .tile-dot {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--idle-solid);
+}
+
+.tile-line {
+  margin: 0;
+  text-wrap: balance;
+  font-size: 0.88rem;
+  color: var(--text-2);
+}
+
+.tile:not(.tone-online) .tile-line {
+  color: var(--tone-text, var(--text-2));
+}
+
+.tile-line b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tile-line a {
+  position: relative;
+  z-index: 1;
+}
+
+.tile-meters {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+  margin: 0;
+}
+
+.tile-meters dt {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.tile-meters dd {
+  display: contents;
+}
+
+.tile-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.tile-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--text-3);
+}
+
+.tile-warm .tile-bar span {
+  background: var(--warn-solid);
+}
+.tile-high .tile-bar span {
+  background: var(--bad-solid);
+}
+
+.tile-value {
+  min-width: 2.4rem;
+  text-align: right;
+  font-size: 0.82rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.is-quiet .tile-bar span {
+  background: var(--idle-solid);
+}
+.is-quiet .tile-value {
+  color: var(--text-3);
 }
 
 .card-host {

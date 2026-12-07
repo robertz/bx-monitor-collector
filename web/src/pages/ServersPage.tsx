@@ -304,8 +304,8 @@ function meterTone(fraction: number | undefined): string {
   return fraction >= 0.9 ? ' strip-high' : fraction >= 0.75 ? ' strip-warm' : ''
 }
 
-/** Heap, CPU, p95 and the day's errors in one ruled row; `details` adds the smaller line under each. */
-function Strip({ server, details }: { server: Server; details: boolean }) {
+/** Heap, CPU, p95 and the day's errors in one ruled row, each with a smaller line under it. */
+function Strip({ server }: { server: Server }) {
   const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms } = server.latest
   const heap = heapFraction(server)
   const note = errorNote(server)
@@ -315,30 +315,30 @@ function Strip({ server, details }: { server: Server; details: boolean }) {
         <dt>Heap</dt>
         <dd>
           <span className="strip-value">{heap < 0 ? '—' : percent(heap)}</span>
-          {details && <span className="strip-detail">{heapMax ? `of ${bytes(heapMax)}` : ' '}</span>}
+          <span className="strip-detail">{heapMax ? `of ${bytes(heapMax)}` : ' '}</span>
         </dd>
       </div>
       <div className={`strip-then${meterTone(cpuLoad)}`}>
         <dt>CPU</dt>
         <dd>
           <span className="strip-value">{cpuLoad === undefined ? '—' : percent(cpuLoad)}</span>
-          {details && <span className="strip-detail">{threadCount === undefined ? ' ' : plural(threadCount, 'thread')}</span>}
+          <span className="strip-detail">{threadCount === undefined ? ' ' : plural(threadCount, 'thread')}</span>
         </dd>
       </div>
       <div className="strip-then">
         <dt>p95</dt>
         <dd>
           <span className="strip-value">{p95Ms === undefined ? '—' : millis(p95Ms)}</span>
-          {details && <span className="strip-detail">{p50Ms === undefined ? ' ' : `p50 ${millis(p50Ms)}`}</span>}
+          <span className="strip-detail">{p50Ms === undefined ? ' ' : `p50 ${millis(p50Ms)}`}</span>
         </dd>
       </div>
       <div>
-        <dt>{details ? 'Errors' : 'Errors, 24 h'}</dt>
+        <dt>Errors</dt>
         <dd>
           <span className="strip-value">
             <ErrorsLink server={server} bare />
           </span>
-          {(details || note) && <span className={note ? 'strip-detail strip-note' : 'strip-detail'}>{note || '24 h'}</span>}
+          <span className={note ? 'strip-detail strip-note' : 'strip-detail'}>{note || '24 h'}</span>
         </dd>
       </div>
     </dl>
@@ -361,13 +361,64 @@ function CardHead({ server, showHost }: { server: Server; showHost: boolean }) {
   )
 }
 
-function CompactCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
-  const absence = absenceLine(server, now)
+function Meter({ label, fraction }: { label: string; fraction: number | undefined }) {
+  const tone = fraction === undefined ? '' : fraction >= 0.9 ? ' tile-high' : fraction >= 0.75 ? ' tile-warm' : ''
   return (
-    <article className={`card server-card compact-card tone-${toneOf(server)}${isTalking(server) ? '' : ' is-quiet'}`}>
-      <CardHead server={server} showHost={showHost} />
-      {absence && <p className="card-absence">{absence}</p>}
-      <Strip server={server} details={false} />
+    <>
+      <dt>{label}</dt>
+      <dd className={tone.trim() || undefined}>
+        <span className="tile-bar" aria-hidden="true">
+          {fraction !== undefined && <span style={{ width: `${Math.max(Math.min(fraction, 1) * 100, 2)}%` }} />}
+        </span>
+        <span className="tile-value">{fraction === undefined ? '—' : percent(fraction)}</span>
+      </dd>
+    </>
+  )
+}
+
+/** The least a card can say: a dot, the name, one sentence and two meters, with colour only for trouble. */
+function CompactCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
+  const heap = heapFraction(server)
+  const { cpuLoad, p95Ms } = server.latest
+  const requests = hours(server.recent?.requests)
+  const absence = absenceLine(server, now)
+  const note = errorNote(server)
+  const unwell = server.reportedStatus && server.reportedStatus !== 'ok'
+  return (
+    <article className={`card server-card tile tone-${toneOf(server)}${isTalking(server) ? '' : ' is-quiet'}`}>
+      <div className="tile-head">
+        <span className="tile-dot" aria-hidden="true" />
+        <h2>
+          <Link className="card-link" to={`/servers/${server.id}`}>
+            {server.name}
+          </Link>
+        </h2>
+        {server.environment && <span className="tag tag-env">{server.environment}</span>}
+      </div>
+      {showHost && server.host && <p className="card-host">{server.host}</p>}
+      <p className="tile-line">
+        {absence || (
+          <>
+            <span className="tile-state">{unwell ? `Reports ${server.reportedStatus}` : 'Healthy'}</span> · <b>{count(requests.lastTotal)}</b> req/h
+            {p95Ms !== undefined && (
+              <>
+                {' '}
+                · p95 <b>{millis(p95Ms)}</b>
+              </>
+            )}{' '}
+            ·{' '}
+            <b>
+              <ErrorsLink server={server} bare />
+            </b>{' '}
+            {server.errors24h === 1 ? 'error' : 'errors'} today
+            {note && <span className="strip-note"> ({note})</span>}
+          </>
+        )}
+      </p>
+      <dl className="tile-meters" aria-label={isTalking(server) ? 'Now' : 'When last reported'}>
+        <Meter label="Heap" fraction={heap < 0 ? undefined : heap} />
+        <Meter label="CPU" fraction={cpuLoad} />
+      </dl>
     </article>
   )
 }
@@ -394,7 +445,7 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
         </div>
       )}
       {absence && <p className="card-absence">{absence}</p>}
-      <Strip server={server} details />
+      <Strip server={server} />
       <div className="card-trend">
         <div className="card-trend-head">
           <span>
