@@ -4,7 +4,6 @@ import { useServers } from '../api/hooks'
 import type { Server } from '../api/types'
 import MiniTrend from '../components/MiniTrend'
 import StatusPill from '../components/StatusPill'
-import Vital from '../components/Vital'
 import { useCollectorNow } from '../lib/clock'
 import { ago, bytes, clockTime, count, duration, millis, percent, plural } from '../lib/format'
 
@@ -240,13 +239,13 @@ export default function ServersPage() {
   )
 }
 
-function ErrorsLink({ server }: { server: Server }) {
+function ErrorsLink({ server, bare = false }: { server: Server; bare?: boolean }) {
   if (server.errors24h === 0) return <>0</>
   const dropped = server.droppedErrors24h
   const listed = server.errors24h - dropped
   const note = errorNote(server)
   const tone = note ? 'has-errors' : 'some-errors'
-  const badge = note && <span className="error-note">{note}</span>
+  const badge = !bare && note && <span className="error-note">{note}</span>
   // the agent counts the errors it had no room to send; there is nothing to list for those
   const droppedNote = dropped > 0 ? `${plural(dropped, 'error')} dropped by the agent before sending` : ''
   if (listed <= 0) {
@@ -300,46 +299,75 @@ function toneOf(server: Server): string {
   return server.state === 'online' && server.reportedStatus && server.reportedStatus !== 'ok' ? server.reportedStatus : server.state
 }
 
-function CompactCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
-  const talking = isTalking(server)
-  const { cpuLoad, p95Ms } = server.latest
+function meterTone(fraction: number | undefined): string {
+  if (fraction === undefined) return ''
+  return fraction >= 0.9 ? ' strip-high' : fraction >= 0.75 ? ' strip-warm' : ''
+}
+
+/** Heap, CPU, p95 and the day's errors in one ruled row; `details` adds the smaller line under each. */
+function Strip({ server, details }: { server: Server; details: boolean }) {
+  const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms } = server.latest
   const heap = heapFraction(server)
-  const absence = absenceLine(server, now)
-  const dim = talking ? undefined : 'muted'
+  const note = errorNote(server)
   return (
-    <article className={`card toned server-card compact-card tone-${toneOf(server)}`}>
-      <div className="server-card-head">
-        <div className="server-card-title">
-          <h2>
-            <Link className="card-link" to={`/servers/${server.id}`}>
-              {server.name}
-            </Link>
-          </h2>
-          {showHost && server.host && <p className="card-host">{server.host}</p>}
-        </div>
-        <StatusPill state={server.state} reported={server.reportedStatus} />
+    <dl className="stat-strip" aria-label={isTalking(server) ? 'Now' : 'When last reported'}>
+      <div className={`strip-then${meterTone(heap < 0 ? undefined : heap)}`}>
+        <dt>Heap</dt>
+        <dd>
+          <span className="strip-value">{heap < 0 ? '—' : percent(heap)}</span>
+          {details && <span className="strip-detail">{heapMax ? `of ${bytes(heapMax)}` : ' '}</span>}
+        </dd>
       </div>
+      <div className={`strip-then${meterTone(cpuLoad)}`}>
+        <dt>CPU</dt>
+        <dd>
+          <span className="strip-value">{cpuLoad === undefined ? '—' : percent(cpuLoad)}</span>
+          {details && <span className="strip-detail">{threadCount === undefined ? ' ' : plural(threadCount, 'thread')}</span>}
+        </dd>
+      </div>
+      <div className="strip-then">
+        <dt>p95</dt>
+        <dd>
+          <span className="strip-value">{p95Ms === undefined ? '—' : millis(p95Ms)}</span>
+          {details && <span className="strip-detail">{p50Ms === undefined ? ' ' : `p50 ${millis(p50Ms)}`}</span>}
+        </dd>
+      </div>
+      <div>
+        <dt>{details ? 'Errors' : 'Errors, 24 h'}</dt>
+        <dd>
+          <span className="strip-value">
+            <ErrorsLink server={server} bare />
+          </span>
+          {(details || note) && <span className={note ? 'strip-detail strip-note' : 'strip-detail'}>{note || '24 h'}</span>}
+        </dd>
+      </div>
+    </dl>
+  )
+}
+
+function CardHead({ server, showHost }: { server: Server; showHost: boolean }) {
+  return (
+    <div className="server-card-head">
+      <div className="server-card-title">
+        <h2>
+          <Link className="card-link" to={`/servers/${server.id}`}>
+            {server.name}
+          </Link>
+        </h2>
+        {showHost && server.host && <p className="card-host">{server.host}</p>}
+      </div>
+      <StatusPill state={server.state} reported={server.reportedStatus} />
+    </div>
+  )
+}
+
+function CompactCard({ server, now, showHost }: { server: Server; now: number; showHost: boolean }) {
+  const absence = absenceLine(server, now)
+  return (
+    <article className={`card server-card compact-card tone-${toneOf(server)}${isTalking(server) ? '' : ' is-quiet'}`}>
+      <CardHead server={server} showHost={showHost} />
       {absence && <p className="card-absence">{absence}</p>}
-      <dl className="facts" aria-label={talking ? 'Now' : 'When last reported'}>
-        <div>
-          <dt>Heap</dt>
-          <dd className={dim}>{heap < 0 ? '—' : percent(heap)}</dd>
-        </div>
-        <div>
-          <dt>CPU</dt>
-          <dd className={dim}>{cpuLoad === undefined ? '—' : percent(cpuLoad)}</dd>
-        </div>
-        <div>
-          <dt>p95</dt>
-          <dd className={dim}>{p95Ms === undefined ? '—' : millis(p95Ms)}</dd>
-        </div>
-        <div>
-          <dt>Errors, 24 h</dt>
-          <dd>
-            <ErrorsLink server={server} />
-          </dd>
-        </div>
-      </dl>
+      <Strip server={server} details={false} />
     </article>
   )
 }
@@ -350,47 +378,23 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
   const requests = hours(server.recent?.requests)
   const failed = hours(server.recent?.errors)
   const failedShare = requests.lastTotal > 0 ? failed.lastTotal / requests.lastTotal : 0
-  const { heapMax, cpuLoad, threadCount, p50Ms, p95Ms, inFlightCount } = server.latest
-  const heap = heapFraction(server)
-  const tone = toneOf(server)
+  const { inFlightCount } = server.latest
   const absence = absenceLine(server, now)
   return (
-    <article className={`card toned server-card tone-${tone}${talking ? '' : ' is-quiet'}`}>
-      <div className="server-card-head">
-        <div className="server-card-title">
-          <h2>
-            <Link className="card-link" to={`/servers/${server.id}`}>
-              {server.name}
-            </Link>
-          </h2>
-          {showHost && server.host && <p className="card-host">{server.host}</p>}
+    <article className={`card server-card tone-${toneOf(server)}${talking ? '' : ' is-quiet'}`}>
+      <CardHead server={server} showHost={showHost} />
+      {(server.environment || server.tags.length > 0) && (
+        <div className="tags">
+          {server.environment && <span className="tag tag-env">{server.environment}</span>}
+          {server.tags.map((name) => (
+            <span key={name} className="tag">
+              {name}
+            </span>
+          ))}
         </div>
-        <StatusPill state={server.state} reported={server.reportedStatus} />
-      </div>
-      <div className="tags">
-        {server.environment && <span className="tag tag-env">{server.environment}</span>}
-        {server.tags.map((name) => (
-          <span key={name} className="tag">
-            {name}
-          </span>
-        ))}
-      </div>
+      )}
       {absence && <p className="card-absence">{absence}</p>}
-      <dl className="vitals" aria-label={talking ? 'Now' : 'When last reported'}>
-        <Vital
-          label="Heap"
-          value={heap < 0 ? '—' : percent(heap)}
-          detail={heapMax ? `of ${bytes(heapMax)}` : undefined}
-          fraction={heap < 0 ? undefined : heap}
-        />
-        <Vital
-          label="CPU"
-          value={cpuLoad === undefined ? '—' : percent(cpuLoad)}
-          detail={threadCount === undefined ? undefined : plural(threadCount, 'thread')}
-          fraction={cpuLoad}
-        />
-        <Vital label="p95" value={p95Ms === undefined ? '—' : millis(p95Ms)} detail={p50Ms === undefined ? undefined : `p50 ${millis(p50Ms)}`} />
-      </dl>
+      <Strip server={server} details />
       <div className="card-trend">
         <div className="card-trend-head">
           <span>
@@ -421,22 +425,12 @@ function ServerCard({ server, now, showHost }: { server: Server; now: number; sh
           dim={!talking}
         />
       </div>
-      <dl className="facts">
-        <div>
-          <dt>Last seen</dt>
-          <dd>{talking ? ago(now - server.lastSeenAt) : clockTime(server.lastSeenAt, now - server.lastSeenAt > 43_200_000)}</dd>
-        </div>
-        <div>
-          <dt>{talking ? 'Uptime' : 'Ran for'}</dt>
-          <dd>{uptime === undefined ? '—' : duration(uptime)}</dd>
-        </div>
-        <div>
-          <dt>Errors, 24 h</dt>
-          <dd>
-            <ErrorsLink server={server} />
-          </dd>
-        </div>
-      </dl>
+      <p className="card-foot">
+        <span>
+          {talking ? 'Up' : 'Ran for'} {uptime === undefined ? '—' : duration(uptime)}
+        </span>
+        <span>Seen {talking ? ago(now - server.lastSeenAt) : clockTime(server.lastSeenAt, now - server.lastSeenAt > 43_200_000)}</span>
+      </p>
     </article>
   )
 }
