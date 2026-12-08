@@ -228,7 +228,7 @@ export interface ErrorList {
   types: string[]
 }
 
-/** A site: an API key made in the dashboard, and the servers that registered with it. */
+/** An API key made in the dashboard for one person, and the servers that registered with it. */
 export interface ApiKey {
   id: string
   name: string

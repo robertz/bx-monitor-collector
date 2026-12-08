@@ -1,4 +1,4 @@
--- API keys made in the dashboard, one per site, beside those in MONITOR_API_KEYS.
+-- API keys made in the dashboard, one per person, beside those in MONITOR_API_KEYS.
 -- Only a key's SHA-256 is kept; Prefix is its first characters, to tell keys
 -- apart by eye. A server remembers the key it last registered with (NULL: one
 -- from MONITOR_API_KEYS).

@@ -1695,14 +1695,14 @@ a.some-errors {
   }
 }
 
-/* Sites */
+/* Keys */
 .page-intro {
   max-width: 70ch;
   margin: 0 0 1rem;
   color: var(--text-2);
 }
 
-.site-form {
+.key-form {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1710,16 +1710,16 @@ a.some-errors {
   margin-bottom: 1rem;
 }
 
-.site-form label {
+.key-form label {
   font-weight: 600;
 }
 
-.site-form input {
+.key-form input {
   flex: 1 1 16rem;
   min-width: 0;
 }
 
-.site-form .form-error {
+.key-form .form-error {
   flex-basis: 100%;
   margin: 0;
 }
@@ -1744,44 +1744,65 @@ a.some-errors {
   font-size: 0.95rem;
 }
 
-.site-table th[scope='row'] {
+.key-table th[scope='row'] {
   text-align: left;
   font-weight: 600;
 }
 
-.site-table td {
+.key-table td {
   white-space: nowrap;
 }
 
-.site-table .site-servers {
+.key-table .key-servers {
   white-space: normal;
   overflow-wrap: normal;
 }
 
-.site-servers a {
+.key-servers a {
   white-space: nowrap;
 }
 
-.site-table tbody tr:last-child th {
+.key-table tbody tr:last-child th {
   border-bottom: 0;
 }
 
-.site-revoked th,
-.site-revoked td {
+.key-revoked th,
+.key-revoked td {
   color: var(--text-2);
 }
 
-.site-actions {
+.key-actions {
   text-align: right;
   white-space: nowrap;
 }
 
-.site-actions .button + .button {
+.key-actions .button + .button {
   margin-left: 0.4rem;
 }
 
-.site-environment {
+.key-environment {
   margin-top: 1rem;
+}
+
+.key-settings {
+  margin-top: 1rem;
+}
+
+.key-settings h2 {
+  margin-top: 0;
+}
+
+.key-rename {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  vertical-align: middle;
+}
+
+.key-rename input {
+  min-width: 0;
+  width: 14rem;
 }
 
 .visually-hidden {
@@ -2094,7 +2115,7 @@ tbody tr {
   font-weight: 700;
 }
 
-.site-pill {
+.key-pill {
   margin-right: 0.6rem;
   font-weight: 550;
 }
