@@ -209,7 +209,7 @@ class {
 			res.status( 204 ).end()
 		} )
 
-		/** Sites: the API keys made here, and who is using the ones from MONITOR_API_KEYS. */
+		/** Keys: the API keys made here, and who is using the ones from MONITOR_API_KEYS. */
 		arguments.router.get( "/keys", ( req, res ) => {
 			res.json( { now: clock.now(), keys: keys.list(), environment: { keys: envKeys, servers: keys.environmentServers() } } )
 		} )
@@ -218,11 +218,23 @@ class {
 		arguments.router.post( "/keys", ( req, res ) => {
 			var name = trim( Values::str( isStruct( req.body ) ? req.body : {}, "name", 100 ) )
 			if ( !len( name ) ) {
-				ApiError::badRequest( "A site needs a name" )
+				ApiError::badRequest( "A key needs a name" )
 			}
 			var made = keys.create( name )
 			changes.changed( "keys" )
 			res.status( 201 ).json( made )
+		} )
+
+		arguments.router.post( "/keys/:id/rename", ( req, res ) => {
+			var name = trim( Values::str( isStruct( req.body ) ? req.body : {}, "name", 100 ) )
+			if ( !len( name ) ) {
+				ApiError::badRequest( "A key needs a name" )
+			}
+			if ( !keys.rename( req.params.id, name ) ) {
+				ApiError::notFound( "No such key" )
+			}
+			changes.changed( "keys" )
+			res.status( 204 ).end()
 		} )
 
 		arguments.router.post( "/keys/:id/revoke", ( req, res ) => {

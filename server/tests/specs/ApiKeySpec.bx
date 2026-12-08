@@ -8,7 +8,7 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 	function run() {
-		describe( "Sites and their API keys", () => {
+		describe( "API keys", () => {
 
 			beforeEach( () => {
 				TestSupport::resetDatabase( variables.svc )
@@ -38,7 +38,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( jsonSerialize( ui( "GET", "/keys" ).json() ) ).notToInclude( answer.secret )
 			} )
 
-			it( "lets an agent in with the key and shows the server under its site", () => {
+			it( "lets an agent in with the key and shows the server under it", () => {
 				var secret = ui( "POST", "/keys", { name: "Feedhouse" } ).json().secret
 				expect( TestSupport::ingest( variables.app, "/register", TestSupport::registration(), secret ).statusCode ).toBe( 200 )
 				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), secret ).statusCode ).toBe( 204 )
@@ -78,6 +78,39 @@ class extends="testbox.system.BaseSpec" {
 				expect( variables.app.inject( "/api/ui/keys" ).statusCode ).toBe( 401 )
 				expect( variables.app.inject( { method: "POST", url: "/api/ui/keys", cookies: variables.session.cookies, body: { name: "x" } } ).statusCode ).toBe( 403 )
 				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), "bxm_" & "0".repeat( 64 ) ).statusCode ).toBe( 401 )
+			} )
+
+			it( "renames a key without disturbing it", () => {
+				var made = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
+				ui( "POST", "/keys", { name: "Rob" } )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration(), made.secret )
+
+				expect( ui( "POST", "/keys/#made.key.id#/rename", { name: "  Rob  " } ).statusCode ).toBe( 204 )
+				var renamed = ui( "GET", "/keys" ).json().keys.filter( ( k ) => k.id == made.key.id )[ 1 ]
+				expect( renamed.name ).toBe( "Rob" )
+				expect( renamed.prefix ).toBe( made.key.prefix )
+				expect( renamed.servers.map( ( s ) => s.name ) ).toBe( [ "feedhouse-prod" ] )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat(), made.secret ).statusCode ).toBe( 204 )
+			} )
+
+			it( "renames a revoked key and leaves it revoked", () => {
+				var made = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
+				ui( "POST", "/keys/#made.key.id#/revoke" )
+				expect( ui( "POST", "/keys/#made.key.id#/rename", { name: "Old laptop" } ).statusCode ).toBe( 204 )
+				var listed = ui( "GET", "/keys" ).json().keys[ 1 ]
+				expect( listed.name ).toBe( "Old laptop" )
+				expect( listed ).toHaveKey( "revokedAt" )
+			} )
+
+			it( "wants a name, a known key, a login and a CSRF token to rename", () => {
+				var made = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
+				var path = "/keys/#made.key.id#/rename"
+				expect( ui( "POST", path, { name: "   " } ).statusCode ).toBe( 400 )
+				expect( ui( "POST", path ).statusCode ).toBe( 400 )
+				expect( ui( "POST", "/keys/nope/rename", { name: "Rob" } ).statusCode ).toBe( 404 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path, body: { name: "Rob" } } ).statusCode ).toBe( 403 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path, cookies: variables.session.cookies, body: { name: "Rob" } } ).statusCode ).toBe( 403 )
+				expect( ui( "GET", "/keys" ).json().keys[ 1 ].name ).toBe( "Feedhouse" )
 			} )
 
 		} )
