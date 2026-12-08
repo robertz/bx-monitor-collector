@@ -85,6 +85,15 @@ export function useRevokeKey() {
   })
 }
 
+export function useRenameKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      request<void>(`/api/ui/keys/${encodeURIComponent(id)}/rename`, { method: 'POST', json: { name } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['keys'] }),
+  })
+}
+
 export function useRemoveKey() {
   const queryClient = useQueryClient()
   return useMutation({

@@ -79,7 +79,7 @@ That file starts its own MySQL 8.4. To use a database server you already run, re
 
 ## Pointing servers at it
 
-Install the [`bx-monitor`](https://github.com/robertz/bx-monitor) module on a BoxLang server (`install-bx-module bx-monitor`) and give it the collector's address and one of the keys in `MONITOR_API_KEYS`, in that server's `boxlang.json`:
+Install the [`bx-monitor`](https://github.com/robertz/bx-monitor) module on a BoxLang server (`install-bx-module bx-monitor`) and give it the collector's address and your key from the dashboard's Keys page (or one of the keys in `MONITOR_API_KEYS`), in that server's `boxlang.json`:
 
 ```json
 {
@@ -106,7 +106,7 @@ All settings are environment variables. `.env.example` lists them with comments.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `MONITOR_API_KEYS` | none, required | Keys agents send as `Authorization: Bearer <key>`. Comma-separated for more than one. The collector's own card uses the first; give your applications keys from the dashboard's Sites page instead. |
+| `MONITOR_API_KEYS` | none, required | Keys agents send as `Authorization: Bearer <key>`. Comma-separated for more than one. The collector's own card uses the first; make your own key on the dashboard's Keys page and use it in your applications instead. |
 | `MONITOR_ADMIN_USER` | none, required | The dashboard's only username. |
 | `MONITOR_ADMIN_PASSWORD` | none, required | Its password. Hashed in memory at start; never stored. |
 | `PORT` | `8080` | Port the collector listens on. Compose fixes it at 8080 inside the container; change the published port in the compose file. |
@@ -251,7 +251,7 @@ Schema changes are numbered SQL files in `server/migrations/sqlite/` and `server
 - **A server's page** opens with the same card, wider: its state, then heap, CPU, p95, uptime and the day's errors as large numbers. Below, it draws heap, non-heap, p95, requests, errors, request error rate, CPU and threads over the last 1, 6 or 24 hours (it opens on the shortest range that holds the data); point at a chart to read a value and its time. It shows when each check was not ok, and ranks its routes by requests, errors, error rate or p95. "Remove server" deletes it with its history; a server that is still running registers again on its next heartbeat.
 - **What a newer `bx-monitor` adds to that page.** Each part appears only for a server that sends it. The card gains the requests in flight and how long the oldest has been running; its route is under Runtime, with the app version and the memory pools as they are now. The charts gain GC time, requests in flight, queries and query time. A dashed line on every chart marks where the server started again or a new app version started; point at it to read the version. The routes table gains the database time per request. "Slowest requests" lists the last hour's slowest with their status and database time. "Database" has the hour's query count and time, the same per datasource, and the slowest queries. On a card of the servers page, the requests in flight are beside the hour's request count while there are any.
 - **Errors** groups the same error across servers. A request that ran too long is listed there too, labelled *stuck request* instead of an error type: nothing was thrown, and its stack trace is where the request was. Filter by server, environment, type, text and time. Opening an error shows each distinct stack trace once, with the times it happened and whatever differed between occurrences. *Copy link* gives an address that opens that error. *Resolve* hides an error until it happens again; *Mute* hides it even if it keeps happening. The bars beside each error are its occurrences over the chosen time.
-- **Sites** gives each application an API key of its own. Add a site and its key is shown once, with the `bx-monitor` settings to paste; the list shows which servers report with each key and when it was last used. Revoking a key cuts those servers off at their next heartbeat (they get `401`), and a revoked key can then be removed. Keys from `MONITOR_API_KEYS` keep working beside them and are changed only in the collector's settings.
+- **Keys** gives each person an API key to use in every application they run. Add a key and it is shown once, with the `bx-monitor` settings to paste; a new application needs nothing more than that key, and appears the first time it reports. The list shows which servers report with each key and when it was last used, and a key can be renamed. Revoking a key cuts all of its servers off at their next heartbeat (they get `401`), and a revoked key can then be removed. Keys from `MONITOR_API_KEYS` keep working beside them and are changed only in the collector's settings.
 - **The top bar** says when the page last heard from the collector, and turns amber when it has stopped updating. The page updates within a couple of seconds of a heartbeat, an error or a server changing state; point at the note to see whether it is live or polling. *Theme* switches between the system's setting, light and dark.
 
 ## The collector's own card

@@ -12,7 +12,7 @@ import ErrorsPage from './pages/ErrorsPage'
 import LoginPage from './pages/LoginPage'
 import ServerDetailPage from './pages/ServerDetailPage'
 import ServersPage from './pages/ServersPage'
-import SitesPage from './pages/SitesPage'
+import KeysPage from './pages/KeysPage'
 
 export default function App() {
   const queryClient = useQueryClient()
@@ -63,7 +63,7 @@ export default function App() {
             Servers
           </NavLink>
           <NavLink to="/errors">Errors</NavLink>
-          <NavLink to="/sites">Sites</NavLink>
+          <NavLink to="/keys">Keys</NavLink>
         </nav>
         <span className="topbar-user">
           <Freshness />
@@ -81,7 +81,8 @@ export default function App() {
           <Route path="/" element={<ServersPage />} />
           <Route path="/servers/:id" element={<ServerDetailPage />} />
           <Route path="/errors" element={<ErrorsPage />} />
-          <Route path="/sites" element={<SitesPage />} />
+          <Route path="/keys" element={<KeysPage />} />
+          <Route path="/sites" element={<Navigate to="/keys" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
