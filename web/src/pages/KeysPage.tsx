@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useCreateKey, useKeys, useRemoveKey, useRenameKey, useRevokeKey } from '../api/hooks'
 import type { ApiKey, CreatedKey } from '../api/types'
@@ -149,14 +149,23 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
   // seeded when Rename is clicked and never from props after that: a poll must not reset what is being typed
   const [draft, setDraft] = useState<string>()
   const renameButton = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
   const revoked = apiKey.revokedAt !== undefined
-  const failure = revoke.error ?? remove.error ?? rename.error
+  const failure = rename.error ?? revoke.error ?? remove.error
 
   function stopRenaming() {
     setDraft(undefined)
-    // the button is hidden, not unmounted, while the name is edited, so focus has somewhere to return to
-    requestAnimationFrame(() => renameButton.current?.focus())
+    rename.reset()
+    refocus.current = true
   }
+
+  // after the render that shows the button again: it can't take focus while hidden
+  useEffect(() => {
+    if (draft === undefined && refocus.current) {
+      refocus.current = false
+      renameButton.current?.focus()
+    }
+  }, [draft])
 
   function save(event: FormEvent) {
     event.preventDefault()
@@ -164,9 +173,15 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
     rename.mutate({ id: apiKey.id, name: draft.trim() }, { onSuccess: stopRenaming })
   }
 
+  function startRenaming() {
+    revoke.reset()
+    remove.reset()
+    setDraft(apiKey.name)
+  }
+
   return (
     <tr className={revoked ? 'key-revoked' : undefined}>
-      <th scope="row">
+      <th scope="row" aria-label={draft === undefined ? undefined : apiKey.name}>
         <span className={`pill pill-${revoked ? 'stopped' : 'online'} key-pill`}>
           <span className="pill-dot" aria-hidden="true" />
           {revoked ? 'revoked' : 'active'}
@@ -176,7 +191,7 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
         ) : (
           <form className="key-rename" onSubmit={save}>
             <input
-              aria-label="Name"
+              aria-label={`New name for ${apiKey.name}`}
               value={draft}
               maxLength={100}
               required
@@ -211,16 +226,7 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
       <td title={dateTime(apiKey.createdAt)}>{ago(now - apiKey.createdAt)}</td>
       <td className="key-actions">
         {!asking && (
-          <button
-            ref={renameButton}
-            type="button"
-            className="button quiet"
-            hidden={draft !== undefined}
-            onClick={() => {
-              rename.reset()
-              setDraft(apiKey.name)
-            }}
-          >
+          <button ref={renameButton} type="button" className="button quiet" hidden={draft !== undefined} onClick={startRenaming}>
             Rename
           </button>
         )}
