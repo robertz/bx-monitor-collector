@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useCreateKey, useKeys, useRemoveKey, useRenameKey, useRevokeKey } from '../api/hooks'
 import type { ApiKey, CreatedKey } from '../api/types'
@@ -50,12 +50,13 @@ export default function KeysPage() {
 
       {made && <NewKey made={made} onDone={() => setMade(undefined)} />}
 
-      {keys.isPending ? (
-        <p className="page-note">Loading…</p>
-      ) : keys.isError ? (
+      {keys.isError && (
         <p className="page-note" role="alert">
           Can’t load the keys: {keys.error.message}
         </p>
+      )}
+      {keys.data === undefined ? (
+        keys.isPending && <p className="page-note">Loading…</p>
       ) : (
         <>
           {keys.data.keys.length === 0 ? (
@@ -147,13 +148,20 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
   const [asking, setAsking] = useState(false)
   // seeded when Rename is clicked and never from props after that: a poll must not reset what is being typed
   const [draft, setDraft] = useState<string>()
+  const renameButton = useRef<HTMLButtonElement>(null)
   const revoked = apiKey.revokedAt !== undefined
   const failure = revoke.error ?? remove.error ?? rename.error
+
+  function stopRenaming() {
+    setDraft(undefined)
+    // the button is hidden, not unmounted, while the name is edited, so focus has somewhere to return to
+    requestAnimationFrame(() => renameButton.current?.focus())
+  }
 
   function save(event: FormEvent) {
     event.preventDefault()
     if (draft === undefined) return
-    rename.mutate({ id: apiKey.id, name: draft.trim() }, { onSuccess: () => setDraft(undefined) })
+    rename.mutate({ id: apiKey.id, name: draft.trim() }, { onSuccess: stopRenaming })
   }
 
   return (
@@ -175,13 +183,13 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
               autoFocus
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setDraft(undefined)
+                if (e.key === 'Escape' && !rename.isPending) stopRenaming()
               }}
             />
             <button type="submit" className="button primary quiet" disabled={rename.isPending || !draft.trim() || draft.trim() === apiKey.name}>
               {rename.isPending ? 'Saving…' : 'Save'}
             </button>
-            <button type="button" className="button quiet" disabled={rename.isPending} onClick={() => setDraft(undefined)}>
+            <button type="button" className="button quiet" disabled={rename.isPending} onClick={stopRenaming}>
               Cancel
             </button>
           </form>
@@ -202,10 +210,12 @@ function KeyRow({ apiKey, now }: { apiKey: ApiKey; now: number }) {
       </td>
       <td title={dateTime(apiKey.createdAt)}>{ago(now - apiKey.createdAt)}</td>
       <td className="key-actions">
-        {!asking && draft === undefined && (
+        {!asking && (
           <button
+            ref={renameButton}
             type="button"
             className="button quiet"
+            hidden={draft !== undefined}
             onClick={() => {
               rename.reset()
               setDraft(apiKey.name)

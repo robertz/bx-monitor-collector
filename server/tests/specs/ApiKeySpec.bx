@@ -102,11 +102,13 @@ class extends="testbox.system.BaseSpec" {
 				expect( listed ).toHaveKey( "revokedAt" )
 			} )
 
-			it( "wants a name, a known key, a login and a CSRF token to rename", () => {
+			it( "wants a name in a JSON object, a known key and a CSRF token to rename", () => {
 				var made = ui( "POST", "/keys", { name: "Feedhouse" } ).json()
 				var path = "/keys/#made.key.id#/rename"
 				expect( ui( "POST", path, { name: "   " } ).statusCode ).toBe( 400 )
-				expect( ui( "POST", path ).statusCode ).toBe( 400 )
+				expect( ui( "POST", path, [ "Rob" ] ).statusCode ).toBe( 400 )
+				expect( ui( "POST", path, "Rob" ).statusCode ).toBe( 400 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path, cookies: variables.session.cookies, headers: { "X-CSRF-Token": variables.session.csrfToken } } ).statusCode ).toBe( 400 )
 				expect( ui( "POST", "/keys/nope/rename", { name: "Rob" } ).statusCode ).toBe( 404 )
 				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path, body: { name: "Rob" } } ).statusCode ).toBe( 403 )
 				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path, cookies: variables.session.cookies, body: { name: "Rob" } } ).statusCode ).toBe( 403 )
