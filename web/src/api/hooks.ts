@@ -1,9 +1,24 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchSession, request } from './client'
 import { usePollMs } from './live'
-import type { CreatedKey, ErrorAction, ErrorFilters, ErrorGroupDetail, ErrorList, KeyList, RangeName, ServerDetail, ServerList } from './types'
+import type {
+  CreatedKey,
+  ErrorAction,
+  ErrorFilters,
+  ErrorGroupDetail,
+  ErrorList,
+  FindingVerdict,
+  KeyList,
+  RangeName,
+  ServerDetail,
+  ServerDiagnosis,
+  ServerList,
+  ThreadDumpStatus,
+} from './types'
 
 export const sessionKey = ['session'] as const
+const DIAGNOSING_POLL_MS = 2_000
+const EXPLAINING_POLL_MS = 2_000
 
 export function useSession() {
   return useQuery({ queryKey: sessionKey, queryFn: fetchSession, staleTime: Infinity })
@@ -20,8 +35,51 @@ export function useServer(id: string, range: RangeName | undefined) {
   return useQuery({
     queryKey: ['servers', 'one', id, range ?? 'auto'],
     queryFn: () => request<ServerDetail>(`/api/ui/servers/${encodeURIComponent(id)}${range ? `?range=${range}` : ''}`),
-    refetchInterval: pollMs,
+    // while a diagnosis is under way, look often: the stream's nudge usually gets there first
+    refetchInterval: (query) => (query.state.data?.diagnosing || query.state.data?.threadDump?.waiting ? DIAGNOSING_POLL_MS : pollMs),
     placeholderData: keepPreviousData,
+  })
+}
+
+export function useDiagnoseServer(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => request<{ diagnosing: boolean }>(`/api/ui/servers/${encodeURIComponent(id)}/diagnosis`, { method: 'POST' }),
+    // The collector has only started: every range of this server's page says so until the answer arrives with a refetch.
+    onSuccess: () =>
+      queryClient.setQueriesData<ServerDetail>({ queryKey: ['servers', 'one', id] }, (detail) =>
+        detail ? { ...detail, diagnosing: true, diagnosisError: undefined } : detail,
+      ),
+  })
+}
+
+/** What a person says about one finding of a diagnosis: wrong, fixed, or '' to take it back. */
+export function useJudgeFinding(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ diagnosisId, index, verdict }: { diagnosisId: number; index: number; verdict: FindingVerdict | '' }) =>
+      request<ServerDiagnosis>(`/api/ui/servers/${encodeURIComponent(id)}/diagnoses/${diagnosisId}/findings/${index}`, { method: 'POST', json: { verdict } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['servers', 'one', id] }),
+  })
+}
+
+/** Asks the server's agent for a thread dump; it arrives with the heartbeat after next. */
+export function useRequestThreadDump(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => request<ThreadDumpStatus>(`/api/ui/servers/${encodeURIComponent(id)}/thread-dump`, { method: 'POST' }),
+    onSuccess: (threadDump) =>
+      queryClient.setQueriesData<ServerDetail>({ queryKey: ['servers', 'one', id] }, (detail) => (detail ? { ...detail, threadDump } : detail)),
+  })
+}
+
+/** The dump's text, fetched only once someone opens it; `takenAt` keys it, so a newer dump is fetched afresh. */
+export function useThreadDump(id: string, takenAt: number | undefined, open: boolean) {
+  return useQuery({
+    queryKey: ['servers', 'thread-dump', id, takenAt],
+    queryFn: () => request<ThreadDumpStatus & { text: string }>(`/api/ui/servers/${encodeURIComponent(id)}/thread-dump`),
+    enabled: open && takenAt !== undefined,
+    staleTime: Infinity,
   })
 }
 
@@ -52,7 +110,18 @@ export function useErrorGroup(id: string) {
   return useQuery({
     queryKey: ['errors', 'one', id],
     queryFn: () => request<ErrorGroupDetail>(`/api/ui/errors/${encodeURIComponent(id)}`),
-    refetchInterval: pollMs,
+    refetchInterval: (query) => (query.state.data?.explaining ? EXPLAINING_POLL_MS : pollMs),
+  })
+}
+
+export function useExplainError(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => request<{ explaining: boolean }>(`/api/ui/errors/${encodeURIComponent(id)}/explanation`, { method: 'POST' }),
+    onSuccess: () =>
+      queryClient.setQueryData<ErrorGroupDetail>(['errors', 'one', id], (detail) =>
+        detail ? { ...detail, explaining: true, explanationError: undefined } : detail,
+      ),
   })
 }
 

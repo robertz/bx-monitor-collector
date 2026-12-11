@@ -1,0 +1,159 @@
+import tests.helpers.TestSupport;
+
+/** The heartbeat's `http` and `tasks` fields (docs/PROTOCOL.md, "Optional fields"): outbound calls per host and scheduled task runs. */
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Outbound calls and scheduled tasks", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.session = TestSupport::login( variables.app )
+				variables.serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+			} )
+
+			var detail   = () => variables.app.inject( { url: "/api/ui/servers/" & variables.serverId, cookies: variables.session.cookies } ).json()
+			var lastBeat = () => variables.svc.db.row( "SELECT * FROM Heartbeats ORDER BY Id DESC LIMIT 1" )
+			var beatWith = ( struct extra = {} ) => {
+				var body = TestSupport::heartbeat()
+				body.append( extra )
+				return body
+			}
+			var calls = () => {
+				return {
+					count      : 40,
+					errorCount : 3,
+					totalMs    : 5200.5,
+					p95Ms      : 500,
+					byHost     : [
+						{ name: "api.example.com", count: 30, errorCount: 1, totalMs: 4000, p95Ms: 500 },
+						{ name: "images.example.com:8443", count: 10, errorCount: 2, totalMs: 1200.5, p95Ms: 250 }
+					],
+					slowest    : [
+						{ host: "api.example.com", method: "POST", path: "/v1/users/7", status: 200, durationMs: 1450, route: "GET /reports/:id", occurredAt: "2026-12-10T12:00:00Z" },
+						{ host: "images.example.com:8443", durationMs: 1100 }
+					]
+				}
+			}
+			var runs = () => {
+				return {
+					byTask : [
+						{ scheduler: "AppScheduler", name: "nightly", count: 2, errorCount: 1, totalMs: 900, maxMs: 700, lastRunAt: "2026-12-10T12:00:00Z" },
+						{ scheduler: "", name: "sweep", count: 5, errorCount: 0, totalMs: 50, maxMs: 20 }
+					]
+				}
+			}
+
+			it( "stores a heartbeat's outbound calls and task runs", () => {
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beatWith( { http: calls(), tasks: runs() } ) ).statusCode ).toBe( 204 )
+				var beat = lastBeat()
+				expect( beat.HttpCount ).toBe( 40 )
+				expect( beat.HttpErrorCount ).toBe( 3 )
+				expect( beat.HttpMs ).toBe( 5200.5 )
+				var extras = jsonDeserialize( beat.Extras )
+				expect( extras.httpP95Ms ).toBe( 500 )
+				expect( extras.hosts.len() ).toBe( 2 )
+				expect( extras.hosts[ 2 ] ).toBe( { name: "images.example.com:8443", count: 10, errorCount: 2, totalMs: 1200.5, p95Ms: 250 } )
+				expect( extras.slowCalls[ 1 ] ).toBe( { host: "api.example.com", durationMs: 1450, method: "POST", path: "/v1/users/7", status: 200, route: "GET /reports/:id", at: 1796904000000 } )
+				expect( extras.slowCalls[ 2 ] ).toBe( { host: "images.example.com:8443", durationMs: 1100, at: TestSupport::T0 } )
+				expect( extras.tasks[ 1 ] ).toBe( { scheduler: "AppScheduler", name: "nightly", count: 2, errorCount: 1, totalMs: 900, maxMs: 700, lastRunAt: 1796904000000 } )
+				expect( extras.tasks[ 2 ] ).toBe( { scheduler: "", name: "sweep", count: 5, errorCount: 0, totalMs: 50, maxMs: 20, lastRunAt: TestSupport::T0 } )
+			} )
+
+			it( "leaves the columns empty for an agent that sends neither, and gives the dashboard nothing", () => {
+				TestSupport::ingest( variables.app, "/heartbeat", beatWith() )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE HttpCount IS NULL AND HttpErrorCount IS NULL AND HttpMs IS NULL" ).Total ).toBe( 1 )
+				var found = detail()
+				expect( found ).notToHaveKey( "outbound" )
+				expect( found.tasks ).toBe( [] )
+				expect( found.series[ 1 ] ).notToHaveKey( "httpCount" )
+			} )
+
+			it( "ignores what is malformed and still takes the heartbeat", () => {
+				var body = beatWith( {
+					http  : { count: -1, errorCount: "some", totalMs: [], byHost: [ "x", { name: "", count: 2 }, { name: "ok.example.com", count: 2 } ], slowest: [ 7, { host: "a" }, { host: "a", durationMs: 5, status: 9000, method: { a: 1 } } ] },
+					tasks : { byTask: [ "nightly", { scheduler: "s" }, { name: "kept", count: "many" } ] }
+				} )
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				var beat = lastBeat()
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE HttpCount IS NULL AND HttpErrorCount IS NULL AND HttpMs IS NULL" ).Total ).toBe( 1 )
+				var extras = jsonDeserialize( beat.Extras )
+				expect( extras.hosts ).toBe( [ { name: "ok.example.com", count: 2, errorCount: 0 } ] )
+				expect( extras.slowCalls ).toBe( [ { host: "a", durationMs: 5, at: TestSupport::T0 } ] )
+				expect( extras.tasks ).toBe( [ { scheduler: "", name: "kept", count: 0, errorCount: 0, lastRunAt: TestSupport::T0 } ] )
+
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beatWith( { http: "lots", tasks: [ 1 ] } ) ).statusCode ).toBe( 204 )
+			} )
+
+			it( "caps the lists and the text", () => {
+				var sent = { http: { count: 1, byHost: [], slowest: [] }, tasks: { byTask: [] } }
+				for ( var i = 1; i <= 250; i++ ) {
+					sent.http.byHost.append( { name: "h#i#.example.com", count: i } )
+					sent.http.slowest.append( { host: repeatString( "h", 400 ), method: repeatString( "M", 40 ), path: repeatString( "p", 900 ), route: repeatString( "r", 900 ), durationMs: i } )
+					sent.tasks.byTask.append( { scheduler: repeatString( "s", 400 ), name: "t#i#" & repeatString( "n", 400 ), count: 1 } )
+				}
+				TestSupport::ingest( variables.app, "/heartbeat", beatWith( sent ) )
+				var extras = jsonDeserialize( lastBeat().Extras )
+				expect( extras.hosts.len() ).toBe( 200 )
+				expect( extras.slowCalls.len() ).toBe( 20 )
+				expect( extras.tasks.len() ).toBe( 100 )
+				expect( len( extras.slowCalls[ 1 ].host ) ).toBe( 255 )
+				expect( len( extras.slowCalls[ 1 ].method ) ).toBe( 10 )
+				expect( len( extras.slowCalls[ 1 ].path ) ).toBe( 200 )
+				expect( len( extras.slowCalls[ 1 ].route ) ).toBe( 500 )
+				expect( len( extras.tasks[ 1 ].scheduler ) ).toBe( 255 )
+				expect( len( extras.tasks[ 1 ].name ) ).toBe( 255 )
+			} )
+
+			it( "shows the dashboard the hour's calls per host, the slowest calls, each task and a series", () => {
+				TestSupport::ingest( variables.app, "/heartbeat", beatWith( { http: calls(), tasks: runs() } ) )
+				variables.svc.clock.advance( 30000 )
+				var second = calls()
+				second.p95Ms                  = 1000
+				second.byHost[ 1 ].p95Ms      = 1000
+				second.slowest[ 1 ].durationMs = 2500
+				second.slowest[ 1 ].occurredAt = ""
+				var later = runs()
+				later.byTask[ 1 ].maxMs     = 800
+				later.byTask[ 1 ].lastRunAt = "2026-12-10T12:30:00Z"
+				TestSupport::ingest( variables.app, "/heartbeat", beatWith( { http: second, tasks: later } ) )
+
+				var found = detail()
+				expect( found.outbound.count ).toBe( 80 )
+				expect( found.outbound.errorCount ).toBe( 6 )
+				expect( found.outbound.totalMs ).toBe( 10401 )
+				expect( found.outbound.p95Ms ).toBe( 1000 )
+				expect( found.outbound.hosts.len() ).toBe( 2 )
+				expect( found.outbound.hosts[ 1 ] ).toBe( { name: "api.example.com", count: 60, errorCount: 2, totalMs: 8000, p95Ms: 1000 } )
+				expect( found.outbound.slowest.len() ).toBe( 4 )
+				expect( found.outbound.slowest[ 1 ].durationMs ).toBe( 2500 )
+				expect( found.outbound.slowest[ 1 ].path ).toBe( "/v1/users/7" )
+
+				expect( found.tasks.len() ).toBe( 2 )
+				expect( found.tasks[ 1 ] ).toBe( { scheduler: "", name: "sweep", count: 10, errorCount: 0, totalMs: 100, maxMs: 20, lastRunAt: TestSupport::T0 + 30000 } )
+				expect( found.tasks[ 2 ] ).toBe( { scheduler: "AppScheduler", name: "nightly", count: 4, errorCount: 2, totalMs: 1800, maxMs: 800, lastRunAt: 1796905800000 } )
+
+				var points = found.series.filter( ( p ) => p.keyExists( "httpCount" ) )
+				expect( points.reduce( ( sum, p ) => sum + p.httpCount, 0 ) ).toBe( 80 )
+				expect( points.reduce( ( sum, p ) => sum + p.httpErrorCount, 0 ) ).toBe( 6 )
+				expect( points.reduce( ( sum, p ) => sum + p.httpMs, 0 ) ).toBe( 10401 )
+			} )
+
+			it( "tells the model about them when it diagnoses the server", () => {
+				TestSupport::ingest( variables.app, "/heartbeat", beatWith( { http: calls(), tasks: runs() } ) )
+				var prompt = variables.svc.diagnoser.promptFor( variables.svc.servers.find( variables.serverId ), variables.svc.clock.now() )
+				var facts  = jsonDeserialize( prompt.listRest( char( 10 ) ) )
+				expect( facts.outboundHttp.hosts.len() ).toBe( 2 )
+				expect( facts.scheduledTasks.len() ).toBe( 2 )
+			} )
+
+		} )
+	}
+
+}

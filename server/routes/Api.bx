@@ -39,7 +39,8 @@ class {
 		}
 		// 413 before any handler, for a body that declares or reaches more than this
 		app.set( "maxBodySize", settings.server.maxBodyBytes )
-		app.set( "requestTimeoutMs", 30000 )
+		// asking a model can take longer than anything else here does
+		app.set( "requestTimeoutMs", arguments.svc.explainer.enabled() ? max( 30000, ( settings.ai.timeoutSec + 5 ) * 1000 ) : 30000 )
 		app.use( boxExpressHelmet( { contentSecurityPolicy: contentSecurityPolicy(), frameOptions: "DENY" } ) )
 
 		// only over HTTPS (behind a proxy, that needs MONITOR_TRUST_PROXY): on plain HTTP a browser ignores it anyway

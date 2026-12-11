@@ -10,6 +10,10 @@ class {
 		return this
 	}
 
+	boolean function enabled() {
+		return true
+	}
+
 	void function send( required struct payload ) {
 		if ( variables.failing ) {
 			throw( type = "Alerts.Webhook", message = "the webhook answered 500" )

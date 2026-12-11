@@ -1,0 +1,49 @@
+/** Stands in for ModelClient: keeps what it was asked, answers what it was told to, and fails on demand. */
+class {
+
+	property name="asked" type="array";
+
+	function init( boolean on = true ) {
+		variables.on      = arguments.on
+		variables.asked   = []
+		variables.failing = false
+		variables.queued  = []
+		variables.answer  = '{"summary":"The database refused the connection.","cause":"MySQL is down or the pool is empty.","nextStep":"Db.bx line 21."}'
+		return this
+	}
+
+	boolean function enabled() {
+		return variables.on
+	}
+
+	string function name() {
+		return "test-model"
+	}
+
+	string function ask( required string system, required string prompt, numeric timeoutSec = 0 ) {
+		variables.asked.append( { system: arguments.system, prompt: arguments.prompt, timeoutSec: arguments.timeoutSec } )
+		if ( variables.failing ) {
+			throw( type = "Ai.Model", message = "The model couldn't be asked (connection refused)" )
+		}
+		if ( variables.queued.len() ) {
+			var next = variables.queued[ 1 ]
+			variables.queued.deleteAt( 1 )
+			return next
+		}
+		return variables.answer
+	}
+
+	/** Answers given one after another, before going back to the usual one. */
+	void function replies( required array answers ) {
+		variables.queued = arguments.answers.duplicate()
+	}
+
+	void function reply( required string answer ) {
+		variables.answer = arguments.answer
+	}
+
+	void function fail( required boolean failing ) {
+		variables.failing = arguments.failing
+	}
+
+}

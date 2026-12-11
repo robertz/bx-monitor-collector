@@ -11,7 +11,10 @@ class {
 			"Api.NotFound"        : 404,
 			"Api.Conflict"        : 409,
 			"Api.UpgradeRequired" : 426,
-			"Api.TooMany"         : 429
+			"Api.TooMany"         : 429,
+			// the model couldn't be asked, or its answer couldn't be read
+			"Ai.Model"            : 502,
+			"Ai.Reply"            : 502
 		}
 	}
 
@@ -48,6 +51,7 @@ class {
 			case 409: return "conflict"
 			case 426: return "unsupported_protocol"
 			case 429: return "rate_limited"
+			case 502: return "model_failed"
 			default : return "server_error"
 		}
 	}

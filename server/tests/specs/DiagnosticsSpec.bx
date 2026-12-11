@@ -1,0 +1,161 @@
+import tests.helpers.TestSupport;
+
+/** What bx-monitor 0.5.0 added to docs/PROTOCOL.md: thread states, the machine, connection pools, failed queries, status classes, log volume and the configuration fingerprint. */
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	function run() {
+		describe( "Diagnostics fields", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				variables.session = TestSupport::login( variables.app )
+			} )
+
+			var HASH     = "9f2c1a7b3d4e5f60"
+			var OTHER    = "0011223344556677"
+			var register = ( struct extra = {}, string agentId = TestSupport::AGENT_ID ) => {
+				var body = TestSupport::registration( agentId )
+				body.append( extra )
+				return TestSupport::ingest( variables.app, "/register", body ).json().serverId
+			}
+			var detail   = ( required string serverId ) => variables.app.inject( { url: "/api/ui/servers/" & serverId, cookies: variables.session.cookies } ).json()
+			var lastBeat = () => variables.svc.db.row( "SELECT * FROM Heartbeats ORDER BY Id DESC LIMIT 1" )
+			var beat     = ( string agentId = TestSupport::AGENT_ID ) => {
+				var body = TestSupport::fullHeartbeat( agentId )
+				body.jvm.threads     = { runnable: 9, blocked: 1, waiting: 31, timedWaiting: 20, peak: 64, daemon: 41, deadlocked: 2 }
+				body.os              = { cpuCount: 4, loadAverage: 1.82, systemCpuLoad: 0.41, memoryTotalBytes: 8000000000, memoryFreeBytes: 2000000000, openFiles: 212, maxFiles: 10240, container: { memoryLimitBytes: 536870912, memoryUsedBytes: 300000000 } }
+				body.connectionPools = [ { datasource: "main", active: 3, idle: 7, total: 10, waiting: 2, max: 10 } ]
+				body.logs            = { warnCount: 4, errorCount: 1, byLog: [ { name: "payments", warnCount: 3, errorCount: 1 }, { name: "<default>", warnCount: 1, errorCount: 0 } ] }
+				body.requests.status4xx = 6
+				body.requests.status5xx = 2
+				body.requests.byRoute[ 1 ].status4xx = 6
+				body.requests.byRoute[ 1 ].status5xx = 2
+				body.queries.errorCount = 3
+				body.queries.rollbacks  = 1
+				body.queries.byDatasource[ 1 ].errorCount = 3
+				body.queries.failed     = [ { sql: "INSERT INTO users VALUES ( ?, ? )", message: "Duplicate entry ? for key ?", datasource: "main", durationMs: 12, route: "POST /users", occurredAt: "2026-12-10T12:00:00Z" } ]
+				return body
+			}
+
+			it( "stores a heartbeat's status classes, failed queries, log counts, threads, machine and pools", () => {
+				register()
+				expect( TestSupport::ingest( variables.app, "/heartbeat", beat() ).statusCode ).toBe( 204 )
+				var row = lastBeat()
+				expect( row.Status4xx ).toBe( 6 )
+				expect( row.Status5xx ).toBe( 2 )
+				expect( row.QueryErrorCount ).toBe( 3 )
+				expect( row.LogWarnCount ).toBe( 4 )
+				expect( row.LogErrorCount ).toBe( 1 )
+				var extras = jsonDeserialize( row.Extras )
+				expect( extras.threads ).toBe( { runnable: 9, blocked: 1, waiting: 31, timedWaiting: 20, peak: 64, daemon: 41, deadlocked: 2 } )
+				expect( extras.os.loadAverage ).toBe( 1.82 )
+				expect( extras.os.container ).toBe( { memoryLimitBytes: 536870912, memoryUsedBytes: 300000000 } )
+				expect( extras.connectionPools ).toBe( [ { datasource: "main", active: 3, idle: 7, total: 10, waiting: 2, max: 10 } ] )
+				expect( extras.failedQueries[ 1 ] ).toBe( { datasource: "main", durationMs: 12, sql: "INSERT INTO users VALUES ( ?, ? )", message: "Duplicate entry ? for key ?", route: "POST /users", at: 1796904000000 } )
+				expect( extras.logs.len() ).toBe( 2 )
+				expect( extras.rollbacks ).toBe( 1 )
+				expect( extras.datasources[ 1 ].errorCount ).toBe( 3 )
+			} )
+
+			it( "leaves the columns empty for an agent that sends none of it, and takes what is malformed", () => {
+				register()
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE Status4xx IS NULL AND Status5xx IS NULL AND QueryErrorCount IS NULL AND LogWarnCount IS NULL AND LogErrorCount IS NULL" ).Total ).toBe( 1 )
+				var found = detail( variables.svc.servers.findByAgentId( TestSupport::AGENT_ID ).Id )
+				for ( var key in [ "threads", "machine", "logs" ] ) {
+					expect( found ).notToHaveKey( key )
+				}
+				expect( found.connectionPools ).toBe( [] )
+				expect( found.server ).notToHaveKey( "fingerprint" )
+
+				var body = TestSupport::heartbeat()
+				body.jvm.threads     = { runnable: "many", blocked: -1, waiting: 3 }
+				body.os              = { cpuCount: [], loadAverage: 0.5, container: "docker" }
+				body.connectionPools = [ "main", { active: 1 }, { datasource: "main", active: "x", max: 5 } ]
+				body.logs            = { warnCount: "lots", byLog: [ 7, { name: "", warnCount: 1 }, { name: "app", warnCount: 2 } ] }
+				body.queries         = { count: 1, failed: [ { sql: "x" }, { datasource: "main", durationMs: 3, message: { a: 1 } } ] }
+				expect( TestSupport::ingest( variables.app, "/heartbeat", body ).statusCode ).toBe( 204 )
+				var extras = jsonDeserialize( lastBeat().Extras )
+				expect( extras.threads ).toBe( { waiting: 3 } )
+				expect( extras.os ).toBe( { loadAverage: 0.5 } )
+				expect( extras.connectionPools ).toBe( [ { datasource: "main", max: 5 } ] )
+				expect( extras.logs ).toBe( [ { name: "app", warnCount: 2, errorCount: 0 } ] )
+				expect( extras.failedQueries ).toBe( [ { datasource: "main", durationMs: 3, at: TestSupport::T0 } ] )
+				expect( variables.svc.db.row( "SELECT COUNT(*) AS Total FROM Heartbeats WHERE LogWarnCount IS NULL" ).Total ).toBe( 2 )
+			} )
+
+			it( "shows the dashboard the latest threads, machine and pools, and the hour's failures and log volume", () => {
+				var serverId = register()
+				TestSupport::ingest( variables.app, "/heartbeat", beat() )
+				variables.svc.clock.advance( 30000 )
+				var second = beat()
+				second.jvm.threads.blocked = 5
+				second.connectionPools[ 1 ].waiting = 0
+				TestSupport::ingest( variables.app, "/heartbeat", second )
+
+				var found = detail( serverId )
+				expect( found.threads.blocked ).toBe( 5 )
+				expect( found.machine.cpuCount ).toBe( 4 )
+				expect( found.connectionPools[ 1 ].waiting ).toBe( 0 )
+				expect( found.database.errorCount ).toBe( 6 )
+				expect( found.database.rollbacks ).toBe( 2 )
+				expect( found.database.failed.len() ).toBe( 2 )
+				expect( found.database.failed[ 1 ].message ).toBe( "Duplicate entry ? for key ?" )
+				expect( found.database.datasources[ 1 ].errorCount ).toBe( 6 )
+				expect( found.logs.warnCount ).toBe( 8 )
+				expect( found.logs.errorCount ).toBe( 2 )
+				expect( found.logs.byLog[ 1 ] ).toBe( { name: "payments", warnCount: 6, errorCount: 2 } )
+				expect( found.topRoutes[ 1 ].status4xx ).toBe( 12 )
+				expect( found.topRoutes[ 1 ].status5xx ).toBe( 4 )
+				var sum = ( required string key ) => found.series.reduce( ( total, p ) => total + ( p[ key ] ?: 0 ), 0 )
+				expect( sum( "status4xx" ) ).toBe( 12 )
+				expect( sum( "status5xx" ) ).toBe( 4 )
+				expect( sum( "queryErrorCount" ) ).toBe( 6 )
+				expect( sum( "logWarnCount" ) ).toBe( 8 )
+				expect( sum( "logErrorCount" ) ).toBe( 2 )
+			} )
+
+			it( "keeps a registration's configuration fingerprint, and drops one that isn't hashes", () => {
+				var serverId = register( { fingerprint: { config: HASH, sections: { datasources: HASH, caches: OTHER, bad: "nope", deep: { a: 1 } }, jvmArgs: OTHER, timezone: "America/New_York" } } )
+				expect( detail( serverId ).server.fingerprint ).toBe( { config: HASH, sections: { datasources: HASH, caches: OTHER }, jvmArgs: OTHER, timezone: "America/New_York" } )
+				register( { fingerprint: { config: "SELECT 1", sections: [ 1 ], jvmArgs: 7 } } )
+				expect( detail( serverId ).server ).notToHaveKey( "fingerprint" )
+				expect( register( { fingerprint: "abc" } ) ).toBe( serverId )
+			} )
+
+			it( "says which servers of the same name and environment are configured differently, and in what", () => {
+				var first  = register( { fingerprint: { config: HASH, sections: { datasources: HASH, caches: HASH }, jvmArgs: HASH, timezone: "UTC" } } )
+				var same   = register( { host: "web-2", fingerprint: { config: HASH, sections: { datasources: HASH, caches: HASH }, jvmArgs: HASH, timezone: "UTC" } }, "7f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a11" )
+				var differ = register( { host: "web-3", fingerprint: { config: OTHER, sections: { datasources: HASH, caches: OTHER, logging: HASH }, jvmArgs: OTHER, timezone: "America/New_York" } }, "8f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a12" )
+				register( { name: "another-app", fingerprint: { config: OTHER, sections: {}, jvmArgs: OTHER } }, "9f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a13" )
+				register( { host: "web-4" }, "af1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a14" )
+
+				var found = detail( first ).configDiffers
+				expect( found.len() ).toBe( 1 )
+				expect( found[ 1 ] ).toBe( { id: differ, host: "web-3", sections: [ "caches", "logging" ], jvmArgs: true, timezone: "America/New_York" } )
+				expect( detail( same ).configDiffers.len() ).toBe( 1 )
+				expect( detail( differ ).configDiffers.len() ).toBe( 2 )
+			} )
+
+			it( "tells the model about threads, the machine, pools and logs", () => {
+				var serverId = register()
+				TestSupport::ingest( variables.app, "/heartbeat", beat() )
+				var prompt = variables.svc.diagnoser.promptFor( variables.svc.servers.find( serverId ), variables.svc.clock.now() )
+				var facts  = jsonDeserialize( prompt.listRest( char( 10 ) ) )
+				expect( facts.threads.deadlocked ).toBe( 2 )
+				expect( facts.machine.openFiles ).toBe( 212 )
+				expect( facts.connectionPools.len() ).toBe( 1 )
+				expect( facts.logs.warnCount ).toBe( 4 )
+				expect( facts.database.failed.len() ).toBe( 1 )
+			} )
+
+		} )
+	}
+
+}

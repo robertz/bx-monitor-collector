@@ -26,4 +26,8 @@ if [[ $self != false && $self != 0 && -n $key && -z ${BX_MONITOR_URL:-} ]]; then
 			&& printf '%s-%s-%s-%s-%s' "${hex:0:8}" "${hex:8:4}" "${hex:12:4}" "${hex:16:4}" "${hex:20:12}" > "$id_file" || true
 	fi
 fi
+# What the charts' restart markers are labelled with: MONITOR_SELF_VERSION if
+# set (a container has no checkout to ask), else the commit this is running from.
+# Always exported, empty if neither is known, so .boxlang.json has something to read.
+export BX_MONITOR_APP_VERSION="${MONITOR_SELF_VERSION:-$(git rev-parse --short HEAD 2> /dev/null || true)}"
 exec boxlang server.bxs

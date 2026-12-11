@@ -34,7 +34,9 @@ class {
 			},
 			ingest    : { apiKeys: [ static.API_KEY, static.OTHER_API_KEY ], heartbeatIntervalSec: 30, errorSamples: 5 },
 			admin     : { user: static.ADMIN_USER, password: static.ADMIN_PASSWORD, sessionDays: 30, maxLoginAttempts: 1000, maxNewSessions: 100000 },
-			retention : { heartbeatDays: 7, errorDays: 30 }
+			retention : { heartbeatDays: 7, errorDays: 30 },
+			// never whatever server/.env names: the specs ask no real model
+			ai        : { provider: "", model: "", url: "", key: "", timeoutSec: 60, alertSummaries: false, autoDiagnose: false, maxPerHour: 30, redact: true }
 		} )
 		for ( var section in arguments.overrides ) {
 			settings[ section ].append( arguments.overrides[ section ] )
@@ -54,6 +56,7 @@ class {
 		arguments.svc.db.execute( "DELETE FROM Sessions" )
 		arguments.svc.db.execute( "DELETE FROM AlertStates" )
 		arguments.svc.db.execute( "DELETE FROM ApiKeys" )
+		arguments.svc.db.execute( "DELETE FROM ModelJobs" )
 		arguments.svc.keys.reload()
 	}
 

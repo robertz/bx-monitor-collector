@@ -22,6 +22,9 @@ if ( applied.len() ) {
 	println( "Applied migrations: #applied.toList( ', ' )#" )
 }
 
+// a model that was mid-answer when the last process stopped is not coming back
+svc.jobs.abandon()
+
 app = Api::build( svc )
 
 // at start and every hour: it only deletes what's already past retention, so a restart never skips a day's prune
@@ -45,7 +48,8 @@ try {
 // a lost server is one that has missed five heartbeats, so looking once per interval notices in time
 app.schedule( max( 10, settings.ingest.heartbeatIntervalSec ) * 1000, () => {
 	try {
-		svc.alerts.check()
+		svc.auto.afterAlerts( svc.alerts.check() )
+		svc.auto.afterDeploys()
 	} catch ( any e ) {
 		println( "[alerts] the check failed and will run again: #e.message#" )
 	}

@@ -1,0 +1,60 @@
+import services.Redactor;
+
+/**
+ * The one place that talks to a model, through the bx-ai module. Off unless a
+ * provider and a model are both set; ask() then makes the only outbound
+ * request the collector sends besides the alert webhook. The prompt goes through
+ * Redactor first unless MONITOR_AI_REDACT is off. Any failure is an Ai.Model.
+ */
+class {
+
+	property name="ai" type="struct";
+
+	function init( required struct ai ) {
+		variables.ai = arguments.ai
+		return this
+	}
+
+	boolean function enabled() {
+		return len( variables.ai.provider ) > 0 && len( variables.ai.model ) > 0
+	}
+
+	string function name() {
+		return variables.ai.model
+	}
+
+	/** `timeoutSec` above 0 is how long to wait this once, in place of MONITOR_AI_TIMEOUT_SEC. */
+	string function ask( required string system, required string prompt, numeric timeoutSec = 0 ) {
+		var options = { provider: variables.ai.provider, timeout: arguments.timeoutSec > 0 ? arguments.timeoutSec : variables.ai.timeoutSec, returnFormat: "single" }
+		if ( len( variables.ai.key ) ) {
+			options.apiKey = variables.ai.key
+		}
+		if ( len( variables.ai.url ) ) {
+			options.baseUrl = variables.ai.url
+		}
+		var prompt   = ( variables.ai.redact ?: true ) ? Redactor::scrub( arguments.prompt ) : arguments.prompt
+		var messages = [ { role: "system", content: arguments.system }, { role: "user", content: prompt } ]
+		try {
+			if ( variables.ai.provider == "claude" ) {
+				// bx-ai 3.3.2 reads only the first block of a Claude reply, and on current models that
+				// is its thinking, not its answer. The streaming call hands over the text and nothing else.
+				// Thinking counts against max_tokens, so there is room for both.
+				var parts = []
+				options.delete( "returnFormat" )
+				aiChatStream( messages, ( chunk ) => {
+					parts.append( chunk.choices[ 1 ].delta.content ?: "" )
+				}, { model: variables.ai.model, max_tokens: 4000 }, options )
+				return parts.toList( "" )
+			}
+			return toString( aiChat( messages, { model: variables.ai.model }, options ) )
+		} catch ( any e ) {
+			var reason = e.message ?: "no reason given"
+			// what bx-ai says when nothing is listening at the address
+			if ( reason.findNoCase( "Connection Failure" ) ) {
+				reason = "nothing answered at its address"
+			}
+			throw( type = "Ai.Model", message = "The model couldn't be asked (#left( reason, 300 )#)" )
+		}
+	}
+
+}

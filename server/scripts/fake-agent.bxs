@@ -11,7 +11,9 @@
  *   - the one before that skips most of its heartbeats (in and out of stale)
  *   - the rest keep going, some reporting degraded checks and errors
  * They send the protocol's optional fields too (app version, GC, memory pools,
- * requests in flight, queries, the slowest requests and queries), except the
+ * requests in flight, queries, the slowest requests and queries, outbound HTTP
+ * calls, scheduled task runs, thread states, the machine, connection pools,
+ * failed queries, status classes, log counts and a configuration fingerprint), except the
  * third, which sends none of them, as an agent from before they existed. The
  * first is deployed after a few heartbeats (a marker on its charts), and the
  * degraded one has a request that never finishes.
@@ -92,12 +94,20 @@ function register( required struct agent ) {
 		tags            : arguments.agent.tags,
 		host            : arguments.agent.name & ".internal",
 		runtime         : { boxlangVersion: "1.19.0", javaVersion: "21.0.5", os: "Linux 6.8", runtimeType: arguments.agent.runtimeType },
-		modules         : [ { name: "bx-monitor", version: arguments.agent.agentVersion }, { name: "boxlang-express", version: "0.2.32" }, { name: "bx-mysql", version: "1.2.0" } ],
+		modules         : [ { name: "bx-monitor", version: arguments.agent.agentVersion }, { name: "boxlang-express", version: "0.2.33" }, { name: "bx-mysql", version: "1.2.0" } ],
 		startedAt       : isoOf( arguments.agent.startedAt ),
 		agentVersion    : arguments.agent.agentVersion
 	}
 	if ( !arguments.agent.legacy ) {
 		registration.appVersion = arguments.agent.appVersion
+		// every server is configured alike but the degraded one, whose caches section differs
+		var odd = arguments.agent.role == "degraded"
+		registration.fingerprint = {
+			config   : odd ? "5d41402abc4b2a76" : "9f2c1a7b3d4e5f60",
+			sections : { datasources: "1a2b3c4d5e6f7081", caches: odd ? "ffeeddccbbaa9988" : "0011223344556677", logging: "8899aabbccddeeff" },
+			jvmArgs  : "a1b2c3d4e5f60718",
+			timezone : "America/New_York"
+		}
 	}
 	var answer = post( "/register", registration )
 	if ( answer.status != 200 ) {
@@ -247,6 +257,73 @@ function addOptionalFields( required struct agent, required struct body ) {
 			{ name: "reporting", count: elsewhere, totalMs: int( queryMs * 0.15 ), p95Ms: BUCKETS[ between( 3, 7 ) ] }
 		],
 		slowest      : slowQueries
+	}
+
+	var hosts     = [ "api.stripe.com", "hooks.slack.com", "images.internal:8443" ]
+	var callCount = 0
+	var callMs    = 0
+	var failed    = 0
+	var byHost    = []
+	for ( var host in hosts ) {
+		var made = between( 0, 30 )
+		if ( made == 0 ) {
+			continue
+		}
+		var lost = a.role == "degraded" && host == "images.internal:8443" ? int( made * 0.4 ) : ( between( 1, 12 ) == 1 ? 1 : 0 )
+		var took = made * between( 40, 320 )
+		byHost.append( { name: host, count: made, errorCount: lost, totalMs: took, p95Ms: BUCKETS[ between( 4, 7 ) ] } )
+		callCount += made
+		callMs    += took
+		failed    += lost
+	}
+	if ( callCount > 0 ) {
+		b.http = { count: callCount, errorCount: failed, totalMs: callMs, p95Ms: BUCKETS[ between( 5, 7 ) ], byHost: byHost, slowest: [] }
+		if ( between( 1, 4 ) == 1 ) {
+			var slow = { host: byHost[ 1 ].name, method: between( 1, 3 ) == 1 ? "POST" : "GET", path: "/v1/items/#between( 1, 900 )#", status: between( 1, 6 ) == 1 ? 502 : 200, durationMs: between( 1100, 6200 ), occurredAt: isoNow() }
+			if ( b.keyExists( "requests" ) ) {
+				slow.route = ROUTES[ between( 1, ROUTES.len() ) ]
+			}
+			b.http.slowest.append( slow )
+		}
+	}
+
+	// a task every heartbeat, and one that runs now and then and sometimes throws
+	var runs = [ { scheduler: "AppScheduler", name: "refresh-feeds", count: 1, errorCount: 0, totalMs: between( 200, 1800 ), lastRunAt: isoNow() } ]
+	if ( a.beats % 4 == 0 ) {
+		runs.append( { scheduler: "AppScheduler", name: "prune-sessions", count: 1, errorCount: between( 1, 5 ) == 1 ? 1 : 0, totalMs: between( 20, 90 ), lastRunAt: isoNow() } )
+	}
+	for ( var run in runs ) {
+		run.maxMs = run.totalMs
+	}
+	b.tasks = { byTask: runs }
+
+	var stuck = a.role == "degraded" ? between( 2, 6 ) : 0
+	b.jvm.threads = { runnable: between( 4, 12 ), blocked: stuck, waiting: between( 15, 30 ), timedWaiting: between( 8, 20 ), peak: 72, daemon: between( 20, 40 ) }
+	b.os          = {
+		cpuCount: 4, loadAverage: between( 20, a.role == "degraded" ? 620 : 260 ) / 100, systemCpuLoad: between( 5, 70 ) / 100,
+		memoryTotalBytes: 8589934592, memoryFreeBytes: between( 1, 4 ) * 1073741824, openFiles: between( 180, 420 ), maxFiles: 10240,
+		container: { memoryLimitBytes: 1073741824, memoryUsedBytes: between( 400, 900 ) * 1048576 }
+	}
+	var busy = a.role == "degraded" ? 10 : between( 1, 6 )
+	b.connectionPools = [ { datasource: "main", active: busy, idle: 10 - busy, total: 10, waiting: a.role == "degraded" ? between( 1, 5 ) : 0, max: 10 } ]
+	var warned = between( 0, 6 )
+	var logged = a.role == "degraded" ? between( 1, 4 ) : 0
+	if ( warned + logged > 0 ) {
+		b.logs = { warnCount: warned, errorCount: logged, byLog: [ { name: "application", warnCount: warned, errorCount: 0 }, { name: "payments", warnCount: 0, errorCount: logged } ] }
+	}
+	if ( b.keyExists( "requests" ) ) {
+		b.requests.status5xx = b.requests.errorCount
+		b.requests.status4xx = between( 0, 9 )
+		for ( var entry in b.requests.byRoute ) {
+			entry.status5xx = entry.errorCount
+		}
+		b.requests.byRoute[ 1 ].status4xx = b.requests.status4xx
+	}
+	if ( between( 1, 5 ) == 1 ) {
+		b.queries.errorCount = 1
+		b.queries.rollbacks  = 1
+		b.queries.byDatasource[ 1 ].errorCount = 1
+		b.queries.failed = [ { sql: "INSERT INTO users ( email, name ) VALUES ( ?, ? )", message: "Duplicate entry ? for key ?", datasource: "main", durationMs: between( 2, 40 ), occurredAt: isoNow() } ]
 	}
 }
 

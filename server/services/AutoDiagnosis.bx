@@ -1,0 +1,145 @@
+/**
+ * Diagnoses nobody asked for: a while after a server comes back as a new
+ * deploy, and when a bad-news alert goes out about one. It sends server data to
+ * the model unasked, so it has a switch of its own (MONITOR_AI_AUTO_DIAGNOSE)
+ * and a day's limit of its own (MONITOR_AI_AUTO_MAX_PER_DAY), on top of the
+ * hour's limit everyone shares. One with findings goes out on the alert webhook.
+ * Nothing here throws: it runs on a schedule.
+ */
+class {
+
+	property name="db";
+	property name="diagnoser";
+	property name="jobs";
+	property name="clock";
+	property name="sender";
+
+	static {
+		// long enough after a deploy for the new code to have seen real traffic
+		SETTLE_MS = 900000
+		// a deploy older than this when first seen (the collector was down) is left alone
+		WINDOW_MS = 2700000
+		HOUR_MS   = 3600000
+		DAY_MS    = 86400000
+		EVENTS    = [ "server.lost", "check.failing", "threshold.exceeded" ]
+		MAX_LINES = 3
+	}
+
+	function init( required db, required diagnoser, required jobs, required clock, required sender, required boolean on, numeric maxPerDay = 12, string publicUrl = "" ) {
+		variables.db        = arguments.db
+		variables.diagnoser = arguments.diagnoser
+		variables.jobs      = arguments.jobs
+		variables.clock     = arguments.clock
+		variables.sender    = arguments.sender
+		variables.on        = arguments.on
+		variables.maxPerDay = arguments.maxPerDay
+		variables.publicUrl = arguments.publicUrl
+		return this
+	}
+
+	boolean function enabled() {
+		return variables.on && variables.diagnoser.enabled()
+	}
+
+	/** Servers that deployed a while ago and haven't been looked at since. Returns the ids started. */
+	array function afterDeploys() {
+		var started = []
+		if ( !enabled() ) {
+			return started
+		}
+		var now = variables.clock.now()
+		var due = variables.db.rows(
+			"SELECT d.ServerId, MAX( d.DeployedAt ) AS DeployedAt FROM Deploys d JOIN Servers s ON s.Id = d.ServerId
+			WHERE d.DeployedAt >= ? AND d.DeployedAt <= ? AND s.StoppedAt IS NULL GROUP BY d.ServerId",
+			[ now - static.WINDOW_MS, now - static.SETTLE_MS ]
+		)
+		for ( var deploy in due ) {
+			if ( begin( deploy.ServerId, "deploy", deploy.DeployedAt ) ) {
+				started.append( deploy.ServerId )
+			}
+		}
+		return started
+	}
+
+	/** Given the alerts a run sent: a diagnosis for each server with bad news, one an hour per server at most. */
+	array function afterAlerts( required array sent ) {
+		var started = []
+		if ( !enabled() ) {
+			return started
+		}
+		var now = variables.clock.now()
+		for ( var alert in arguments.sent ) {
+			var id = isStruct( alert.server ?: "" ) ? alert.server.id ?: "" : ""
+			if ( !len( id ) || !static.EVENTS.contains( alert.event ?: "" ) || started.contains( id ) ) {
+				continue
+			}
+			if ( begin( id, "alert", now - static.HOUR_MS ) ) {
+				started.append( id )
+			}
+		}
+		return started
+	}
+
+	/** True when a diagnosis started: none for this reason was tried for the server since `since`, and the day has room. */
+	private boolean function begin( required string serverId, required string reason, required numeric since ) {
+		var kind = "auto-" & arguments.reason
+		var now = variables.clock.now()
+		try {
+			var today = variables.jobs.notedSince( "auto-deploy", now - static.DAY_MS ) + variables.jobs.notedSince( "auto-alert", now - static.DAY_MS )
+			if ( variables.jobs.notedSince( kind, arguments.since, arguments.serverId ) > 0 || today >= variables.maxPerDay ) {
+				return false
+			}
+			if ( variables.diagnoser.status( arguments.serverId ).diagnosing ) {
+				return false
+			}
+			variables.jobs.note( kind, arguments.serverId )
+			var why = arguments.reason
+			variables.diagnoser.start( arguments.serverId, why, ( found ) => announce( found, why ) )
+			return true
+		} catch ( any e ) {
+			println( "[auto-diagnosis] #arguments.serverId# (#arguments.reason#) wasn't started: #e.message ?: ''#" )
+			return false
+		}
+	}
+
+	/** A diagnosis with findings goes to the webhook; a clean one is on the server's page and nowhere else. */
+	void function announce( required struct found, required string reason ) {
+		if ( !variables.sender.enabled() || !isArray( arguments.found.findings ?: "" ) || !arguments.found.findings.len() ) {
+			return
+		}
+		var target = variables.db.row( "SELECT Id, Name, Environment, Host FROM Servers WHERE Id = ?", [ arguments.found.serverId ?: "" ] )
+		if ( target.isEmpty() ) {
+			return
+		}
+		var lines = [ "The collector looked at #target.Name# (#target.Environment#) after #arguments.reason == 'deploy' ? 'its deploy' : 'that alert'#: #arguments.found.overview#" ]
+		var shown = 0
+		for ( var finding in arguments.found.findings ) {
+			if ( shown++ < static.MAX_LINES ) {
+				lines.append( "- #finding.issue#: #finding.fix#" )
+			}
+		}
+		if ( arguments.found.findings.len() > static.MAX_LINES ) {
+			lines.append( "and #arguments.found.findings.len() - static.MAX_LINES# more" )
+		}
+		var link = len( variables.publicUrl ) ? variables.publicUrl & "/servers/" & target.Id : ""
+		if ( len( link ) ) {
+			lines.append( link )
+		}
+		var payload = {
+			event     : "diagnosis.ready",
+			text      : lines.toList( char( 10 ) ),
+			reason    : arguments.reason,
+			server    : { id: target.Id, name: target.Name, environment: target.Environment, host: target.Host },
+			diagnosis : { overview: arguments.found.overview, findings: arguments.found.findings, unknowns: arguments.found.unknowns ?: [] }
+		}
+		if ( len( link ) ) {
+			payload.link = link
+		}
+		try {
+			variables.sender.send( payload )
+		} catch ( any e ) {
+			println( "[auto-diagnosis] the diagnosis of #target.Name# wasn't delivered: #e.message ?: ''#" )
+		}
+	}
+
+}

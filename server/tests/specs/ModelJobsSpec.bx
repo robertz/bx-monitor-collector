@@ -1,0 +1,128 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingModel;
+import services.Explainer;
+import services.ModelJobs;
+import services.Redactor;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Model jobs", () => {
+
+			beforeEach( () => {
+				variables.svc  = TestSupport::services()
+				variables.jobs = variables.svc.jobs
+			} )
+
+			it( "says what is running and how the last one ended", () => {
+				expect( variables.jobs.status( "diagnosis", "a" ) ).toBe( { running: false, error: "" } )
+				expect( variables.jobs.begin( "diagnosis", "a" ) ).toBeTrue()
+				expect( variables.jobs.begin( "diagnosis", "a" ) ).toBeFalse( "one at a time for a subject" )
+				expect( variables.jobs.begin( "explanation", "a" ) ).toBeTrue( "another kind is another job" )
+				expect( variables.jobs.status( "diagnosis", "a" ).running ).toBeTrue()
+
+				variables.svc.clock.advance( 1000 )
+				variables.jobs.finish( "diagnosis", "a", "The model couldn't be asked" )
+				expect( variables.jobs.status( "diagnosis", "a" ) ).toBe( { running: false, error: "The model couldn't be asked" } )
+				expect( variables.jobs.status( "explanation", "a" ).running ).toBeTrue()
+
+				variables.svc.clock.advance( 1000 )
+				variables.jobs.begin( "diagnosis", "a" )
+				variables.svc.clock.advance( 1000 )
+				variables.jobs.finish( "diagnosis", "a" )
+				expect( variables.jobs.status( "diagnosis", "a" ) ).toBe( { running: false, error: "" } )
+			} )
+
+			it( "remembers across a restart, and gives up what the old process was running", () => {
+				variables.jobs.begin( "diagnosis", "a" )
+				variables.jobs.begin( "diagnosis", "b" )
+				variables.jobs.finish( "diagnosis", "b", "It broke" )
+
+				var afterRestart = new ModelJobs( variables.svc.db, variables.svc.clock, 30 )
+				expect( afterRestart.status( "diagnosis", "b" ).error ).toBe( "It broke" )
+				expect( afterRestart.abandon() ).toBe( 1 )
+				expect( afterRestart.status( "diagnosis", "a" ).running ).toBeFalse()
+				expect( afterRestart.status( "diagnosis", "a" ).error ).toInclude( "restarted" )
+				expect( afterRestart.begin( "diagnosis", "a" ) ).toBeTrue()
+			} )
+
+			it( "stops counting one that never came back", () => {
+				variables.jobs.begin( "diagnosis", "a" )
+				variables.svc.clock.advance( 11 * 60000 + 1000 )
+				expect( variables.jobs.status( "diagnosis", "a" ).running ).toBeFalse()
+				expect( variables.jobs.status( "diagnosis", "a" ).error ).toInclude( "never came back" )
+			} )
+
+			it( "allows so many in an hour, then says no until the hour moves on", () => {
+				var few = new ModelJobs( variables.svc.db, variables.svc.clock, 2 )
+				few.begin( "diagnosis", "a" )
+				few.begin( "explanation", "b" )
+				expect( () => few.begin( "diagnosis", "c" ) ).toThrow( type = "Api.TooMany" )
+				expect( few.status( "diagnosis", "c" ).running ).toBeFalse()
+				expect( few.begin( "diagnosis", "a" ) ).toBeFalse( "one already running isn't a new ask" )
+
+				variables.svc.clock.advance( 3600000 + 1000 )
+				expect( few.begin( "diagnosis", "c" ) ).toBeTrue()
+			} )
+
+			it( "answers 429 from the route past the cap, without asking the model", () => {
+				var model = new RecordingModel()
+				model.reply( '{"summary":"a","cause":"b","nextStep":"c"}' )
+				variables.svc.model     = model
+				variables.svc.jobs      = new ModelJobs( variables.svc.db, variables.svc.clock, 1 )
+				variables.svc.explainer = new Explainer( variables.svc.errors, variables.svc.servers, model, variables.svc.clock, variables.svc.jobs, variables.svc.changes, ( job ) => job() )
+				var app = TestSupport::app( variables.svc )
+				TestSupport::ingest( app, "/register", TestSupport::registration() )
+				TestSupport::ingest( app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				var session = TestSupport::login( app )
+				var groupId = variables.svc.db.rows( "SELECT Id FROM ErrorGroups" )[ 1 ].Id
+				var ask     = () => app.inject( {
+					method  : "POST",
+					url     : "/api/ui/errors/#groupId#/explanation",
+					cookies : session.cookies,
+					headers : { "X-CSRF-Token": session.csrfToken }
+				} )
+				expect( ask().statusCode ).toBe( 202 )
+				var refused = ask()
+				expect( refused.statusCode ).toBe( 429 )
+				expect( refused.json().message ).toInclude( "MONITOR_AI_MAX_PER_HOUR" )
+				expect( model.getAsked().len() ).toBe( 1 )
+			} )
+
+			it( "drops rows a day old as new ones arrive", () => {
+				variables.jobs.begin( "diagnosis", "a" )
+				variables.jobs.finish( "diagnosis", "a" )
+				variables.svc.clock.advance( 86400000 + 1000 )
+				variables.jobs.begin( "diagnosis", "b" )
+				expect( variables.svc.db.rows( "SELECT SubjectId FROM ModelJobs" ).map( ( r ) => r.SubjectId ) ).toBe( [ "b" ] )
+			} )
+
+		} )
+
+		describe( "Redactor", () => {
+
+			it( "blanks secrets and addresses, and leaves the rest readable", () => {
+				var scrubbed = Redactor::scrub( 'POST /login?user=rob&password=hunter2&page=3
+Authorization: Bearer abcDEF123456.xyz
+{"apiKey":"k-123456","token": "tttt9999","route":"GET /api/items"}
+jdbc:mysql://collector:s3cr3t@db.internal:3306/monitor
+MONITOR_AI_KEY=sk-ant-REDACTEDREDACTEDREDACTED
+jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk123
+mail rob@example.com about services.Db.query (Db.bx:21)' )
+				for ( var secret in [ "hunter2", "abcDEF123456", "k-123456", "tttt9999", "s3cr3t", "REDACTEDREDACTED", "eyJhbGci", "rob@example.com" ] ) {
+					expect( scrubbed ).notToInclude( secret )
+				}
+				for ( var kept in [ "POST /login?user=rob", "page=3", "GET /api/items", "db.internal:3306/monitor", "services.Db.query (Db.bx:21)", "[email]" ] ) {
+					expect( scrubbed ).toInclude( kept )
+				}
+			} )
+
+			it( "leaves ordinary text alone", () => {
+				var plain = "java.lang.OutOfMemoryError: Java heap space at services.Feed.fetch (Feed.bx:74), p95 410 ms, key [title] was not found"
+				expect( Redactor::scrub( plain ) ).toBe( plain )
+			} )
+
+		} )
+	}
+
+}

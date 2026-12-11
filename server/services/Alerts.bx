@@ -23,6 +23,7 @@ class {
 	property name="publicUrl" type="string";
 	property name="quietUntil" type="numeric";
 	property name="limits" type="struct";
+	property name="summarizer";
 
 	static {
 		// errors named in one message; the rest are counted
@@ -31,9 +32,13 @@ class {
 		MAX_GROUPS = 500
 		// the thresholds, in the order they are looked at; each is off unless its limit is above 0
 		THRESHOLDS = [ "heap", "p95", "inFlight" ]
+		// the bad news a summary is worth adding to, and how many are asked for in one run:
+		// twenty servers lost at once is one outage, not twenty questions for a model
+		SUMMARIZED    = [ "server.lost", "check.failing", "threshold.exceeded" ]
+		MAX_SUMMARIES = 3
 	}
 
-	function init( required db, required servers, required clock, required sender, string publicUrl = "", numeric startGraceMs = 0, struct thresholds = {} ) {
+	function init( required db, required servers, required clock, required sender, string publicUrl = "", numeric startGraceMs = 0, struct thresholds = {}, summarizer = "" ) {
 		variables.db        = arguments.db
 		variables.servers   = arguments.servers
 		variables.clock     = arguments.clock
@@ -47,6 +52,10 @@ class {
 			p95      : val( arguments.thresholds.p95Ms ?: 0 ),
 			inFlight : val( arguments.thresholds.inFlightSec ?: 0 )
 		}
+		variables.summarizer = arguments.summarizer
+		// summaries written for alerts that haven't been delivered yet, so a retry doesn't ask again
+		variables.summaries  = {}
+		variables.askedThisRun = 0
 		return this
 	}
 
@@ -59,6 +68,7 @@ class {
 			known[ remembered.AlertKey ] = remembered.State
 		}
 		var seen = {}
+		variables.askedThisRun = 0
 		for ( var row in variables.servers.watchList() ) {
 			var state = Status::compute( row, now )
 			watchServer( row, state, now, known, seen, sent )
@@ -278,14 +288,18 @@ class {
 
 	private boolean function deliver( required string event, required struct row, required string message, required struct extra, required numeric now, required array sent, string path = "" ) {
 		var link    = len( variables.publicUrl ) ? variables.publicUrl & ( len( arguments.path ) ? arguments.path : "/servers/" & arguments.row.Id ) : ""
+		var summary = summaryFor( arguments.event, arguments.row, arguments.message, arguments.now )
 		var payload = {
 			event  : arguments.event,
-			text   : arguments.message & ( len( link ) ? char( 10 ) & link : "" ),
+			text   : arguments.message & ( len( summary ) ? char( 10 ) & summary : "" ) & ( len( link ) ? char( 10 ) & link : "" ),
 			at     : iso( arguments.now ),
 			server : { id: arguments.row.Id, name: arguments.row.Name, environment: arguments.row.Environment, host: arguments.row.Host }
 		}
 		if ( len( link ) ) {
 			payload.link = link
+		}
+		if ( len( summary ) ) {
+			payload.summary = summary
 		}
 		payload.append( arguments.extra )
 		try {
@@ -294,8 +308,33 @@ class {
 			println( "[alerts] #arguments.event# for #arguments.row.Name# wasn't delivered and will be tried again: #e.message#" )
 			return false
 		}
+		variables.summaries.delete( arguments.event & ":" & arguments.message )
 		arguments.sent.append( payload )
 		return true
+	}
+
+	/** A model's note on what led up to this alert; "" for good news, with summaries off, past the run's limit, or when the model didn't answer. */
+	private string function summaryFor( required string event, required struct row, required string message, required numeric now ) {
+		if ( isSimpleValue( variables.summarizer ) || !variables.summarizer.enabled() || !static.SUMMARIZED.contains( arguments.event ) ) {
+			return ""
+		}
+		var key = arguments.event & ":" & arguments.message
+		if ( variables.summaries.keyExists( key ) ) {
+			return variables.summaries[ key ]
+		}
+		if ( variables.askedThisRun >= static.MAX_SUMMARIES ) {
+			return ""
+		}
+		variables.askedThisRun++
+		// messages that never get delivered would otherwise pile up here
+		if ( variables.summaries.count() > 200 ) {
+			variables.summaries = {}
+		}
+		var summary = variables.summarizer.summarize( arguments.event, arguments.row, arguments.message, arguments.now )
+		if ( len( summary ) ) {
+			variables.summaries[ key ] = summary
+		}
+		return summary
 	}
 
 	private void function remember( required string key, required string state, required numeric now ) {

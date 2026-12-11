@@ -234,7 +234,37 @@ class {
 				context    : Values::json( s.Context, {} )
 			}
 		} )
+		var note = variables.db.row( "SELECT * FROM ErrorExplanations WHERE ErrorGroupId = ?", [ arguments.id ] )
+		if ( !note.isEmpty() ) {
+			result.explanation = { summary: note.Summary, cause: note.Cause, nextStep: note.NextStep, model: note.Model, createdAt: note.CreatedAt }
+		}
 		return result
+	}
+
+	/** The same error (same fingerprint) on other servers: [ { server, environment, count, firstSeenAt, lastSeenAt } ], most recent first. */
+	array function elsewhere( required string groupId, numeric limit = 10 ) {
+		return variables.db.rows(
+			"SELECT s.Name, s.Environment, o.Count, o.FirstSeenAt, o.LastSeenAt
+			FROM ErrorGroups g JOIN ErrorGroups o ON o.Fingerprint = g.Fingerprint AND o.ServerId <> g.ServerId JOIN Servers s ON s.Id = o.ServerId
+			WHERE g.Id = ? ORDER BY o.LastSeenAt DESC LIMIT #int( arguments.limit )#",
+			[ arguments.groupId ]
+		).map( ( r ) => {
+			return { server: r.Name, environment: r.Environment, count: r.Count, firstSeenAt: r.FirstSeenAt, lastSeenAt: r.LastSeenAt }
+		} )
+	}
+
+	/** A model's note on a group ({ summary, cause, nextStep, model }), in place of any it had. */
+	void function saveExplanation( required string groupId, required struct note, required numeric now ) {
+		var id      = arguments.groupId
+		var written = arguments.note
+		var at      = arguments.now
+		variables.db.inTransaction( () => {
+			variables.db.execute( "DELETE FROM ErrorExplanations WHERE ErrorGroupId = ?", [ id ] )
+			variables.db.execute(
+				"INSERT INTO ErrorExplanations ( ErrorGroupId, Summary, Cause, NextStep, Model, CreatedAt ) VALUES ( ?, ?, ?, ?, ?, ? )",
+				[ id, written.summary, written.cause, written.nextStep, written.model, at ]
+			)
+		} )
 	}
 
 	numeric function sampleCount( required string groupId ) {

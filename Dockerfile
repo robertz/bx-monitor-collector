@@ -29,8 +29,19 @@ RUN rm -rf /app/* /app/.[!.]*
 # Each at a version, so a rebuild never changes one underneath: without one,
 # install-bx-module takes whatever ForgeBox has that day. Both database
 # drivers are installed; MONITOR_DB_DRIVER picks one at start.
-ARG BOXLANG_MODULES=boxlang-express@0.2.32,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8,bx-monitor@0.3.0
+ARG BOXLANG_MODULES=boxlang-express@0.2.33,bx-sqlite@1.3.0+6,bx-mysql@1.2.0+8,bx-password-encrypt@1.0.2+8,bx-ai@3.3.2+17
 RUN install-bx-module "$BOXLANG_MODULES" --local
+
+# bx-monitor is a private package on ForgeBox from 0.4.0, which install-bx-module
+# can't fetch, so it comes from its public repository: the commit v0.6.0 names,
+# less what the package leaves out.
+ARG BX_MONITOR_COMMIT=15b8d72eacc30163f22496bfd29af9a35b85dfbf
+RUN mkdir boxlang_modules/bx-monitor \
+	&& curl -fsSL "https://github.com/robertz/bx-monitor/archive/${BX_MONITOR_COMMIT}.tar.gz" \
+		| tar -xz --strip-components=1 -C boxlang_modules/bx-monitor \
+	&& cd boxlang_modules/bx-monitor \
+	&& rm -rf tests scripts run-tests.bxs setup-tests.bxs .editorconfig .gitignore \
+	&& grep -q '"version":"0.6.0"' box.json
 
 COPY server/server.bxs server/start.sh server/.boxlang.json ./
 COPY server/services/ services/
@@ -59,7 +70,9 @@ EXPOSE 8080
 
 # The heap is a share of whatever memory the container is given. Running out
 # of heap exits, so Docker restarts the container.
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError"
+# Under 2 GB the JVM would pick the serial collector, whose pauses are whole
+# requests long; G1 is named so a small container gets it too.
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=65 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError"
 # The boxlang launcher adds -XX:TieredStopAtLevel=1 for scripts; a long-running
 # server wants full C2 compilation, and the last flag wins.
 ENV BOXLANG_OPTS="-XX:TieredStopAtLevel=4"

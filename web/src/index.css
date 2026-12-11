@@ -2142,3 +2142,173 @@ p.empty {
   border-radius: 10px;
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
+
+/* ── Model notes: an error explained, a server diagnosed ───────────────── */
+
+.explanation {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+}
+
+.explanation dl {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-radius: 0 8px 8px 0;
+  justify-self: stretch;
+}
+
+.explanation dt {
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-2);
+}
+
+.explanation dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.explanation-source {
+  font-size: 0.85rem;
+}
+
+.diagnosis {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.diagnosis .card-head {
+  margin-bottom: 0;
+}
+
+.diagnosis-overview {
+  font-size: 1.02rem;
+}
+
+.findings {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.findings li {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.7rem 0.9rem;
+  border-left: 3px solid var(--warn-solid);
+  background: var(--warn-tint);
+  border-radius: 0 8px 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.findings h3 {
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.findings li.is-wrong {
+  border-left-color: var(--line-strong);
+  background: none;
+  opacity: 0.7;
+}
+
+.findings li.is-wrong h3 {
+  text-decoration: line-through;
+}
+
+.findings li.is-fixed {
+  border-left-color: var(--ok-solid);
+  background: var(--ok-tint);
+}
+
+.finding-fix {
+  font-size: 0.72rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  margin-right: 0.35rem;
+}
+
+.finding-verdict {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+
+.button.small {
+  padding: 0.15rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.diagnosis-unknowns h3 {
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.diagnosis-unknowns ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--text-3);
+}
+
+.diagnosis-earlier summary,
+.thread-dump summary {
+  cursor: pointer;
+  color: var(--text-3);
+}
+
+.diagnosis-past {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+/* ── Threads and configuration ─────────────────────────────────────────── */
+
+.thread-dump {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.thread-dump-text {
+  max-height: 32rem;
+  overflow: auto;
+  margin-top: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.config-differs {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  font-size: 0.9rem;
+  color: var(--warn);
+}
+
+.config-differs li + li {
+  margin-top: 0.25rem;
+}

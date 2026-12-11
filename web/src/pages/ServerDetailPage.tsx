@@ -1,8 +1,8 @@
 import { Fragment, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
-import { useRemoveServer, useServer } from '../api/hooks'
-import type { RangeName, RouteStats, Server } from '../api/types'
+import { useDiagnoseServer, useJudgeFinding, useRemoveServer, useRequestThreadDump, useServer, useSession, useThreadDump } from '../api/hooks'
+import type { FindingVerdict, RangeName, RouteStats, Server, ServerDiagnosis, ThreadDumpStatus, ThreadStates } from '../api/types'
 import ErrorType from '../components/ErrorType'
 import RouteName from '../components/RouteName'
 import Sparkline from '../components/Sparkline'
@@ -22,6 +22,200 @@ const ROUTE_SORTS = {
   dbMs: (r: RouteStats) => (r.dbMs !== undefined && r.count > 0 ? r.dbMs / r.count : -1),
 } as const
 type RouteSort = keyof typeof ROUTE_SORTS
+
+const REASONS = { asked: '', deploy: ' It ran by itself after a deploy.', alert: ' It ran by itself when an alert went out.' } as const
+
+/** One diagnosis's findings. With `onJudge`, each can be marked wrong or fixed, which the next diagnosis is told. */
+function Findings({
+  diagnosis,
+  onJudge,
+  judging,
+}: {
+  diagnosis: ServerDiagnosis
+  onJudge?: (index: number, verdict: FindingVerdict | '') => void
+  judging?: boolean
+}) {
+  if (diagnosis.findings.length === 0) return <p className="muted">Nothing to fix that the numbers show.</p>
+  return (
+    <ol className="findings">
+      {diagnosis.findings.map((finding, index) => (
+        <li key={index} className={finding.verdict ? `is-${finding.verdict}` : undefined}>
+          <h3>{finding.issue}</h3>
+          <p className="muted">{finding.evidence}</p>
+          <p>
+            <span className="finding-fix">Fix</span> {finding.fix}
+          </p>
+          {onJudge ? (
+            <p className="finding-verdict">
+              {(['wrong', 'fixed'] as const).map((verdict) => (
+                <button
+                  key={verdict}
+                  type="button"
+                  className="button quiet small"
+                  aria-pressed={finding.verdict === verdict}
+                  disabled={judging}
+                  title={
+                    verdict === 'wrong'
+                      ? 'The model got this one wrong. It is told next time.'
+                      : 'This has been dealt with. The model says so if it comes back.'
+                  }
+                  onClick={() => onJudge(index + 1, finding.verdict === verdict ? '' : verdict)}
+                >
+                  {verdict === 'wrong' ? 'Wrong' : 'Fixed'}
+                </button>
+              ))}
+            </p>
+          ) : (
+            finding.verdict && <p className="muted">Marked {finding.verdict}.</p>
+          )}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+/** What a model makes of this server's numbers, when one is set up or left a diagnosis earlier. Its words are shown as text, never as markup. */
+function Diagnosis({
+  serverId,
+  diagnosis,
+  earlier,
+  running,
+  failure,
+}: {
+  serverId: string
+  diagnosis?: ServerDiagnosis
+  earlier: ServerDiagnosis[]
+  running: boolean
+  failure?: string
+}) {
+  const canAsk = useSession().data?.ai === true
+  const diagnose = useDiagnoseServer(serverId)
+  const judge = useJudgeFinding(serverId)
+  if (!diagnosis && !canAsk && !running) return null
+  // the collector does the work after answering the click, so "busy" is what it says, not how long the click took
+  const busy = running || diagnose.isPending
+  const problem = diagnose.isError ? diagnose.error.message : judge.isError ? judge.error.message : failure
+  return (
+    <section className="card diagnosis">
+      <div className="card-head">
+        <h2>Diagnosis</h2>
+        {canAsk && (
+          <button type="button" className="button quiet" disabled={busy} onClick={() => diagnose.mutate()}>
+            {busy ? 'Looking it over…' : diagnosis ? 'Diagnose again' : 'Diagnose'}
+          </button>
+        )}
+      </div>
+      {!diagnosis && !busy && !problem && <p className="muted">A model reads these numbers and says what looks wrong and what to do about it.</p>}
+      {busy && (
+        <p className="muted" role="status">
+          Looking it over. This page fills in when the answer is back; you don’t have to wait here. It can take a couple of minutes when the model asks the
+          server for more.
+        </p>
+      )}
+      {problem && !busy && (
+        <p className="form-error" role="alert">
+          {problem}
+        </p>
+      )}
+      {diagnosis && (
+        <>
+          <p className="diagnosis-overview">{diagnosis.overview}</p>
+          <Findings diagnosis={diagnosis} judging={judge.isPending} onJudge={(index, verdict) => judge.mutate({ diagnosisId: diagnosis.id, index, verdict })} />
+          {diagnosis.unknowns.length > 0 && (
+            <div className="diagnosis-unknowns">
+              <h3>Can’t tell from these numbers</h3>
+              <ul>
+                {diagnosis.unknowns.map((unknown, index) => (
+                  <li key={index}>{unknown}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="muted explanation-source">
+            A guess from <span className="mono">{diagnosis.model}</span>, {dateTime(diagnosis.createdAt)}.{REASONS[diagnosis.reason] ?? ''} Check it against the
+            numbers below.
+          </p>
+        </>
+      )}
+      {earlier.length > 0 && (
+        <details className="diagnosis-earlier">
+          <summary>{earlier.length === 1 ? '1 earlier diagnosis' : `${earlier.length} earlier diagnoses`}</summary>
+          {earlier.map((past) => (
+            <div key={past.id} className="diagnosis-past">
+              <p className="muted">
+                {dateTime(past.createdAt)}
+                {past.reason === 'asked' ? '' : `, after ${past.reason === 'deploy' ? 'a deploy' : 'an alert'}`}
+              </p>
+              <p>{past.overview}</p>
+              <Findings diagnosis={past} />
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  )
+}
+
+/** Every thread's stack, asked of the server's agent: it comes with the heartbeat after next, and its text is fetched when opened. */
+function ThreadDump({ serverId, status, canAsk }: { serverId: string; status?: ThreadDumpStatus; canAsk: boolean }) {
+  const [open, setOpen] = useState(false)
+  const ask = useRequestThreadDump(serverId)
+  const dump = useThreadDump(serverId, status?.takenAt, open)
+  if (!canAsk && !status?.takenAt) return null
+  const waiting = status?.waiting === true || ask.isPending
+  return (
+    <div className="thread-dump">
+      {canAsk && (
+        <p>
+          <button type="button" className="button quiet small" disabled={waiting} onClick={() => ask.mutate()}>
+            {waiting ? 'Waiting for the dump…' : status?.takenAt ? 'Take another thread dump' : 'Take a thread dump'}
+          </button>
+        </p>
+      )}
+      {waiting && (
+        <p className="muted" role="status">
+          Asked. It comes with the heartbeat after next.
+        </p>
+      )}
+      {ask.isError && (
+        <p className="form-error" role="alert">
+          {ask.error.message}
+        </p>
+      )}
+      {status && !status.waiting && status.takenAt === undefined && !ask.isPending && (
+        <p className="muted">The server sent none. Its bx-monitor may have thread dumps turned off (allowThreadDump).</p>
+      )}
+      {status?.takenAt !== undefined && (
+        <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary>
+            Thread dump from {dateTime(status.takenAt)}
+            {status.threadCount !== undefined ? `, ${plural(status.threadCount, 'thread')}` : ''}
+            {status.truncated ? ', cut short' : ''}
+          </summary>
+          {dump.isPending && open && <p className="muted">Loading…</p>}
+          {dump.isError && (
+            <p className="form-error" role="alert">
+              {dump.error.message}
+            </p>
+          )}
+          {dump.data && <pre className="thread-dump-text">{dump.data.text}</pre>}
+        </details>
+      )}
+    </div>
+  )
+}
+
+const threadRows: [keyof ThreadStates, string][] = [
+  ['runnable', 'Runnable'],
+  ['blocked', 'Blocked'],
+  ['waiting', 'Waiting'],
+  ['timedWaiting', 'Timed waiting'],
+  ['deadlocked', 'Deadlocked'],
+  ['daemon', 'Daemon'],
+  ['peak', 'Peak since start'],
+]
+
+const figure = (value: number | undefined) => (value === undefined ? '—' : count(value))
 
 export default function ServerDetailPage() {
   const { id = '' } = useParams()
@@ -47,6 +241,12 @@ export default function ServerDetailPage() {
   // from the protocol's optional fields: a server whose agent sends none of them shows none of what they feed
   const pools = detail.data.pools ?? []
   const slowRequests = detail.data.slowRequests ?? []
+  const outbound = detail.data.outbound
+  const tasks = detail.data.tasks ?? []
+  const { logs, threads, machine } = detail.data
+  const connectionPools = detail.data.connectionPools ?? []
+  const configDiffers = detail.data.configDiffers ?? []
+  const failedQueries = database?.failed ?? []
   const deploys = detail.data.deploys ?? []
   const talking = server.state === 'online' || server.state === 'stale'
   const uptime =
@@ -72,8 +272,23 @@ export default function ServerDetailPage() {
       label: `${d.appVersion ? `Started ${d.appVersion}` : 'Restarted'}${d.agentVersion ? ` (agent ${d.agentVersion})` : ''}`,
     })),
   }
-  const has = (key: 'gcTimeMs' | 'inFlight' | 'queryCount' | 'queryMs') => series.some((p) => p[key] !== undefined)
+  const has = (
+    key:
+      | 'gcTimeMs'
+      | 'inFlight'
+      | 'queryCount'
+      | 'queryMs'
+      | 'httpCount'
+      | 'httpMs'
+      | 'status4xx'
+      | 'status5xx'
+      | 'queryErrorCount'
+      | 'logWarnCount'
+      | 'logErrorCount',
+  ) => series.some((p) => p[key] !== undefined)
   const routesHaveDb = topRoutes.some((r) => r.dbMs !== undefined)
+  const routesHaveStatus = topRoutes.some((r) => r.status4xx !== undefined || r.status5xx !== undefined)
+  const datasourcesHaveErrors = (database?.datasources ?? []).some((d) => d.errorCount !== undefined)
   const heapMax = Math.max(0, ...series.map((p) => p.heapMax ?? 0))
   const reported = new Set(series.map((p) => p.at))
   const busiest = Math.max(1, ...topRoutes.map((r) => r.count))
@@ -156,6 +371,14 @@ export default function ServerDetailPage() {
         </dl>
       </header>
 
+      <Diagnosis
+        serverId={server.id}
+        diagnosis={detail.data.diagnosis}
+        earlier={detail.data.earlierDiagnoses ?? []}
+        running={detail.data.diagnosing === true}
+        failure={detail.data.diagnosisError}
+      />
+
       <section className="card">
         <div className="card-head">
           <h2>Last {rangeLabel}</h2>
@@ -226,6 +449,69 @@ export default function ServerDetailPage() {
               {...span}
               format={millis}
               bars={{ bucketMs }}
+            />
+          )}
+          {has('queryErrorCount') && (
+            <Sparkline
+              label={`Failed queries per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.queryErrorCount }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs, tone: 'bad' }}
+            />
+          )}
+          {has('status4xx') && (
+            <Sparkline
+              label={`4xx per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.status4xx }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs }}
+            />
+          )}
+          {has('status5xx') && (
+            <Sparkline
+              label={`5xx per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.status5xx }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs, tone: 'bad' }}
+            />
+          )}
+          {has('httpCount') && (
+            <Sparkline
+              label={`Outbound calls per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.httpCount }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs, failed: series.map((p) => ({ at: p.at, value: p.httpErrorCount })) }}
+            />
+          )}
+          {has('httpMs') && (
+            <Sparkline
+              label={`Outbound call time per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.httpMs }))}
+              {...span}
+              format={millis}
+              bars={{ bucketMs }}
+            />
+          )}
+          {has('logWarnCount') && (
+            <Sparkline
+              label={`Warnings logged per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.logWarnCount }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs }}
+            />
+          )}
+          {has('logErrorCount') && (
+            <Sparkline
+              label={`Errors logged per ${bucketLabel}`}
+              points={series.map((p) => ({ at: p.at, value: p.logErrorCount }))}
+              {...span}
+              format={count}
+              bars={{ bucketMs, tone: 'bad' }}
             />
           )}
         </div>
@@ -361,7 +647,153 @@ export default function ServerDetailPage() {
               {server.agentVersion || '—'} <span className="muted mono">{server.agentId}</span>
             </dd>
           </div>
+          {server.fingerprint && (
+            <div>
+              <dt>Configuration</dt>
+              <dd title="A hash of the runtime's configuration. Two servers with the same hash are configured the same; nothing can be read back from it.">
+                <span className="mono">{server.fingerprint.config}</span>
+                {server.fingerprint.timezone ? <span className="muted"> {server.fingerprint.timezone}</span> : null}
+              </dd>
+            </div>
+          )}
         </dl>
+        {configDiffers.length > 0 && (
+          <ul className="config-differs">
+            {configDiffers.map((other) => (
+              <li key={other.id}>
+                <Link to={`/servers/${other.id}`}>{other.host || 'Another server'}</Link> is configured differently
+                {other.sections.length > 0 || other.jvmArgs || other.timezone !== undefined ? ': ' : '.'}
+                <span className="mono">
+                  {[
+                    ...other.sections,
+                    ...(other.jvmArgs ? ['JVM arguments'] : []),
+                    ...(other.timezone !== undefined ? [`timezone ${other.timezone || 'not sent'}`] : []),
+                  ].join(', ')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {threads && (
+          <>
+            <h2 className="spaced">Threads</h2>
+            <dl className="kv kv-wide">
+              {threadRows.map(([key, label]) =>
+                threads[key] === undefined ? null : (
+                  <div key={key}>
+                    <dt>{label}</dt>
+                    <dd className={(key === 'deadlocked' || key === 'blocked') && threads[key] ? 'has-errors' : undefined}>{count(threads[key] ?? 0)}</dd>
+                  </div>
+                ),
+              )}
+            </dl>
+            <ThreadDump serverId={server.id} status={detail.data.threadDump} canAsk={detail.data.canThreadDump === true} />
+          </>
+        )}
+
+        {machine && (
+          <>
+            <h2 className="spaced">Machine</h2>
+            <dl className="kv kv-wide">
+              {machine.cpuCount !== undefined && (
+                <div>
+                  <dt>Processors</dt>
+                  <dd>{count(machine.cpuCount)}</dd>
+                </div>
+              )}
+              {machine.loadAverage !== undefined && (
+                <div>
+                  <dt>Load average</dt>
+                  <dd className={machine.cpuCount && machine.loadAverage > machine.cpuCount ? 'has-errors' : undefined}>{machine.loadAverage.toFixed(2)}</dd>
+                </div>
+              )}
+              {machine.systemCpuLoad !== undefined && (
+                <div>
+                  <dt>CPU, whole machine</dt>
+                  <dd>{percent(machine.systemCpuLoad)}</dd>
+                </div>
+              )}
+              {machine.memoryTotalBytes ? (
+                <div>
+                  <dt>Memory</dt>
+                  <dd>
+                    {machine.memoryFreeBytes === undefined
+                      ? bytes(machine.memoryTotalBytes)
+                      : `${bytes(machine.memoryFreeBytes)} free of ${bytes(machine.memoryTotalBytes)}`}
+                  </dd>
+                </div>
+              ) : null}
+              {machine.openFiles !== undefined && (
+                <div>
+                  <dt>Open files</dt>
+                  <dd className={machine.maxFiles && machine.openFiles / machine.maxFiles >= 0.8 ? 'has-errors' : undefined}>
+                    {count(machine.openFiles)}
+                    {machine.maxFiles ? (
+                      <>
+                        {' '}
+                        of {count(machine.maxFiles)} <span className="muted">({percent(machine.openFiles / machine.maxFiles)})</span>
+                      </>
+                    ) : null}
+                  </dd>
+                </div>
+              )}
+              {machine.container?.memoryUsedBytes !== undefined && (
+                <div>
+                  <dt>Container memory</dt>
+                  <dd>
+                    {bytes(machine.container.memoryUsedBytes)}
+                    {machine.container.memoryLimitBytes ? (
+                      <>
+                        {' '}
+                        of {bytes(machine.container.memoryLimitBytes)}{' '}
+                        <span className="muted">({percent(machine.container.memoryUsedBytes / machine.container.memoryLimitBytes)})</span>
+                      </>
+                    ) : (
+                      <span className="muted"> no limit</span>
+                    )}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </>
+        )}
+
+        {connectionPools.length > 0 && (
+          <>
+            <h2 className="spaced">Connection pools</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Datasource</th>
+                  <th scope="col" className="num">
+                    Active
+                  </th>
+                  <th scope="col" className="num">
+                    Idle
+                  </th>
+                  <th scope="col" className="num" title="Threads waiting for a connection.">
+                    Waiting
+                  </th>
+                  <th scope="col" className="num">
+                    Maximum
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {connectionPools.map((pool, i) => (
+                  <tr key={`${pool.datasource}-${i}`}>
+                    <td className="mono">{pool.datasource}</td>
+                    <td className={pool.max && pool.active !== undefined && pool.active >= pool.max ? 'num has-errors' : 'num'}>{figure(pool.active)}</td>
+                    <td className="num">{figure(pool.idle)}</td>
+                    <td className={pool.waiting ? 'num has-errors' : 'num'}>{figure(pool.waiting)}</td>
+                    <td className="num">{figure(pool.max)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
 
         <h2 className="spaced">Modules</h2>
         {server.modules.length === 0 ? (
@@ -412,6 +844,16 @@ export default function ServerDetailPage() {
                   {sortHead('count', 'Requests')}
                   {sortHead('errorCount', 'Errors')}
                   {sortHead('errorRate', 'Error rate')}
+                  {routesHaveStatus && (
+                    <>
+                      <th scope="col" className="num">
+                        4xx
+                      </th>
+                      <th scope="col" className="num">
+                        5xx
+                      </th>
+                    </>
+                  )}
                   {sortHead('p95Ms', 'p95, worst')}
                   {routesHaveDb && sortHead('dbMs', 'DB per request')}
                 </tr>
@@ -429,6 +871,12 @@ export default function ServerDetailPage() {
                     <td className="num">{count(route.count)}</td>
                     <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{count(route.errorCount)}</td>
                     <td className={`num${route.errorCount > 0 ? ' has-errors' : ''}`}>{route.count > 0 ? rate(route.errorCount / route.count) : '—'}</td>
+                    {routesHaveStatus && (
+                      <>
+                        <td className="num">{count(route.status4xx ?? 0)}</td>
+                        <td className={`num${route.status5xx ? ' has-errors' : ''}`}>{count(route.status5xx ?? 0)}</td>
+                      </>
+                    )}
                     <td
                       className="num"
                       title="95% of requests took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time."
@@ -515,6 +963,15 @@ export default function ServerDetailPage() {
                 </dd>
               </div>
             )}
+            {database.errorCount !== undefined && (
+              <div>
+                <dt>Failed</dt>
+                <dd className={database.errorCount ? 'has-errors' : undefined}>
+                  {count(database.errorCount)}
+                  {database.rollbacks ? <span className="muted"> ({plural(database.rollbacks, 'transaction')} rolled back)</span> : null}
+                </dd>
+              </div>
+            )}
             {database.p95Ms !== undefined && (
               <div>
                 <dt>p95, worst</dt>
@@ -535,6 +992,11 @@ export default function ServerDetailPage() {
                     <th scope="col" className="num">
                       Queries
                     </th>
+                    {datasourcesHaveErrors && (
+                      <th scope="col" className="num">
+                        Failed
+                      </th>
+                    )}
                     <th scope="col" className="num">
                       Time
                     </th>
@@ -548,6 +1010,7 @@ export default function ServerDetailPage() {
                     <tr key={source.name}>
                       <td className="mono">{source.name || <span className="muted">none named</span>}</td>
                       <td className="num">{count(source.count)}</td>
+                      {datasourcesHaveErrors && <td className={source.errorCount ? 'num has-errors' : 'num'}>{count(source.errorCount ?? 0)}</td>}
                       <td className="num">{millis(source.totalMs)}</td>
                       <td className="num">≤ {millis(source.p95Ms)}</td>
                     </tr>
@@ -588,6 +1051,228 @@ export default function ServerDetailPage() {
               </div>
             </>
           )}
+        </section>
+      )}
+
+      {failedQueries.length > 0 && (
+        <section className="card">
+          <h2>Failed queries, last hour</h2>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Query</th>
+                  <th scope="col">The database said</th>
+                  <th scope="col">Datasource</th>
+                  <th scope="col">Route</th>
+                  <th scope="col">When</th>
+                </tr>
+              </thead>
+              <tbody>
+                {failedQueries.map((query, i) => (
+                  <tr key={`${query.at}-${i}`}>
+                    <td className="mono sql-cell">{query.sql || <span className="muted">not sent</span>}</td>
+                    <td className="sql-cell">{query.message || <span className="muted">not sent</span>}</td>
+                    <td className="mono">{query.datasource || <span className="muted">—</span>}</td>
+                    <td className="mono route-cell">{query.route ? <RouteName route={query.route} /> : <span className="muted">—</span>}</td>
+                    <td className="nowrap">{ago(now - query.at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {logs && (
+        <section className="card">
+          <h2>Logged, last hour</h2>
+          <dl className="kv kv-wide">
+            <div>
+              <dt>Warnings</dt>
+              <dd>{count(logs.warnCount ?? 0)}</dd>
+            </div>
+            <div>
+              <dt>Errors</dt>
+              <dd className={logs.errorCount ? 'has-errors' : undefined}>{count(logs.errorCount ?? 0)}</dd>
+            </div>
+          </dl>
+          {logs.byLog.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Log</th>
+                  <th scope="col" className="num">
+                    Warnings
+                  </th>
+                  <th scope="col" className="num">
+                    Errors
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.byLog.map((log) => (
+                  <tr key={log.name}>
+                    <td className="mono">{log.name}</td>
+                    <td className={log.warnCount ? 'num' : 'num'}>{count(log.warnCount)}</td>
+                    <td className={log.errorCount ? 'num has-errors' : 'num'}>{count(log.errorCount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="muted">Counts only: the agent sends no log lines.</p>
+        </section>
+      )}
+
+      {outbound && (
+        <section className="card">
+          <h2>Outbound HTTP, last hour</h2>
+          <dl className="kv kv-wide">
+            {outbound.count !== undefined && (
+              <div>
+                <dt>Calls</dt>
+                <dd>
+                  {count(outbound.count)}
+                  {outbound.errorCount ? <span className="has-errors"> ({count(outbound.errorCount)} failed)</span> : null}
+                </dd>
+              </div>
+            )}
+            {outbound.totalMs !== undefined && (
+              <div>
+                <dt>Time in calls</dt>
+                <dd>
+                  {millis(outbound.totalMs)}
+                  {outbound.count ? <span className="muted"> ({millis(outbound.totalMs / outbound.count)} a call)</span> : null}
+                </dd>
+              </div>
+            )}
+            {outbound.p95Ms !== undefined && (
+              <div>
+                <dt>p95, worst</dt>
+                <dd title="95% of calls took this long or less, in the slowest heartbeat of the hour. The agent reports the upper edge of a timing bucket, not an exact time.">
+                  ≤ {millis(outbound.p95Ms)}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {outbound.hosts.length > 0 && (
+            <>
+              <h2 className="spaced">Hosts</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Host</th>
+                    <th scope="col" className="num">
+                      Calls
+                    </th>
+                    <th scope="col" className="num" title="Calls answered with a 5xx, or that got no answer.">
+                      Failed
+                    </th>
+                    <th scope="col" className="num">
+                      Time
+                    </th>
+                    <th scope="col" className="num">
+                      p95, worst
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outbound.hosts.map((host) => (
+                    <tr key={host.name}>
+                      <td className="mono">{host.name}</td>
+                      <td className="num">{count(host.count)}</td>
+                      <td className={host.errorCount ? 'num has-errors' : 'num'}>{count(host.errorCount)}</td>
+                      <td className="num">{millis(host.totalMs)}</td>
+                      <td className="num">{host.p95Ms ? `≤ ${millis(host.p95Ms)}` : <span className="muted">—</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+
+          {outbound.slowest.length > 0 && (
+            <>
+              <h2 className="spaced">Slowest calls</h2>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Call</th>
+                      <th scope="col" className="num">
+                        Status
+                      </th>
+                      <th scope="col" className="num">
+                        Took
+                      </th>
+                      <th scope="col">Route</th>
+                      <th scope="col">When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {outbound.slowest.map((call, i) => (
+                      <tr key={`${call.at}-${i}`}>
+                        <td className="mono sql-cell">
+                          {call.method ? `${call.method} ` : ''}
+                          {call.host}
+                          {call.path ?? ''}
+                        </td>
+                        <td className={call.status !== undefined && call.status >= 500 ? 'num has-errors' : 'num'}>
+                          {call.status ?? <span className="muted">—</span>}
+                        </td>
+                        <td className="num">{millis(call.durationMs)}</td>
+                        <td className="mono route-cell">{call.route ? <RouteName route={call.route} /> : <span className="muted">—</span>}</td>
+                        <td className="nowrap">{ago(now - call.at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {tasks.length > 0 && (
+        <section className="card">
+          <h2>Scheduled tasks, last hour</h2>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Task</th>
+                <th scope="col" className="num">
+                  Runs
+                </th>
+                <th scope="col" className="num" title="Runs that threw. Each is also reported as an error.">
+                  Failed
+                </th>
+                <th scope="col" className="num">
+                  Average
+                </th>
+                <th scope="col" className="num">
+                  Longest
+                </th>
+                <th scope="col">Last run</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tasks.map((task) => (
+                <tr key={`${task.scheduler}/${task.name}`}>
+                  <td className="mono">
+                    {task.scheduler ? <span className="muted">{task.scheduler} / </span> : null}
+                    {task.name}
+                  </td>
+                  <td className="num">{count(task.count)}</td>
+                  <td className={task.errorCount ? 'num has-errors' : 'num'}>{count(task.errorCount)}</td>
+                  <td className="num">{task.count ? millis(task.totalMs / task.count) : <span className="muted">—</span>}</td>
+                  <td className="num">{millis(task.maxMs)}</td>
+                  <td className="nowrap">{task.lastRunAt ? ago(now - task.lastRunAt) : <span className="muted">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </section>
       )}
 

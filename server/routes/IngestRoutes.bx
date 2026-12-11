@@ -36,9 +36,14 @@ class {
 		} )
 
 		arguments.router.post( "/heartbeat", ( req, res ) => {
-			ingest.heartbeat( IngestRoutes::payload( req ) )
+			var answer = ingest.heartbeat( IngestRoutes::payload( req ) )
 			changes.changed( isArray( req.body.errors ?: "" ) && req.body.errors.len() ? "servers,errors" : "servers" )
-			res.status( 204 ).end()
+			// 204 unless there is something to ask of the agent (a thread dump)
+			if ( answer.requests.len() ) {
+				res.json( answer )
+			} else {
+				res.status( 204 ).end()
+			}
 		} )
 
 		arguments.router.post( "/deregister", ( req, res ) => {

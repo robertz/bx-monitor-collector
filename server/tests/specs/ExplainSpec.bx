@@ -1,0 +1,233 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingModel;
+import services.Bootstrap;
+import services.Explainer;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		useModel( new RecordingModel() )
+	}
+
+	/**
+	 * The explainer the routes use, asking this model instead of a real one. `held` true keeps
+	 * each explanation waiting until finish() runs it; otherwise it has run by the time the request returns.
+	 */
+	private function useModel( required model, boolean held = false ) {
+		variables.model     = arguments.model
+		variables.svc.model = arguments.model
+		variables.waiting   = []
+		var waiting         = variables.waiting
+		var runner          = arguments.held ? ( job ) => waiting.append( job ) : ( job ) => job()
+		variables.svc.explainer = new Explainer( variables.svc.errors, variables.svc.servers, arguments.model, variables.svc.clock, variables.svc.jobs, variables.svc.changes, runner )
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	private function finish() {
+		for ( var job in variables.waiting ) {
+			job()
+		}
+		variables.waiting.clear()
+	}
+
+	function run() {
+		describe( "Explaining an error", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				useModel( new RecordingModel() )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				variables.groupId = variables.svc.db.row( "SELECT Id FROM ErrorGroups" ).Id
+				variables.session = TestSupport::login( variables.app )
+			} )
+
+			var ask = ( string id = variables.groupId ) => {
+				return variables.app.inject( {
+					method  : "POST",
+					url     : "/api/ui/errors/#id#/explanation",
+					cookies : variables.session.cookies,
+					headers : { "X-CSRF-Token": variables.session.csrfToken }
+				} )
+			}
+			var stored = () => variables.svc.db.rows( "SELECT * FROM ErrorExplanations" )
+			var shown  = () => variables.app.inject( { url: "/api/ui/errors/#variables.groupId#", cookies: variables.session.cookies } ).json()
+
+			it( "asks the model, keeps its answer and shows it with the group", () => {
+				variables.svc.clock.set( TestSupport::T0 + 60000 )
+				var answer = ask()
+				expect( answer.statusCode ).toBe( 202 )
+				expect( answer.json() ).toBe( { explaining: true } )
+				var detail = shown()
+				expect( detail.explanation ).toBe( {
+					summary   : "The database refused the connection.",
+					cause     : "MySQL is down or the pool is empty.",
+					nextStep  : "Db.bx line 21.",
+					model     : "test-model",
+					createdAt : TestSupport::T0 + 60000
+				} )
+				expect( detail.keyExists( "explaining" ) ).toBeFalse()
+				expect( detail.keyExists( "explanationError" ) ).toBeFalse()
+			} )
+
+			it( "answers before the model does, and says it is explaining until then", () => {
+				useModel( variables.model, true )
+				variables.session = TestSupport::login( variables.app )
+				var before = variables.svc.changes.versions().errors
+				expect( ask().statusCode ).toBe( 202 )
+				expect( variables.model.getAsked() ).toBeEmpty()
+				expect( shown().explaining ).toBeTrue()
+
+				// asking again while it runs doesn't start a second one
+				expect( ask().statusCode ).toBe( 202 )
+				expect( variables.waiting.len() ).toBe( 1 )
+
+				finish()
+				expect( variables.model.getAsked().len() ).toBe( 1 )
+				expect( shown().keyExists( "explaining" ) ).toBeFalse()
+				expect( shown().explanation.nextStep ).toBe( "Db.bx line 21." )
+				expect( variables.svc.changes.versions().errors ).toBeGT( before, "open pages are told to look again" )
+			} )
+
+			it( "gives up on an explanation that never finished", () => {
+				useModel( variables.model, true )
+				variables.session = TestSupport::login( variables.app )
+				ask()
+				variables.svc.clock.advance( 11 * 60000 + 1000 )
+				expect( shown().keyExists( "explaining" ) ).toBeFalse()
+				ask()
+				expect( variables.waiting.len() ).toBe( 2 )
+			} )
+
+			it( "tells the model the error, its trace and context, and what the server runs", () => {
+				ask()
+				expect( variables.model.getAsked().len() ).toBe( 1 )
+				var prompt = variables.model.getAsked()[ 1 ].prompt
+				var facts  = jsonDeserialize( prompt.listRest( char( 10 ) ) )
+				expect( facts.type ).toBe( "database" )
+				expect( facts.message ).toBe( "Connection refused" )
+				expect( facts.detail ).toBe( "while running SELECT 1" )
+				expect( facts.stackTraces ).toBe( [ "services.Db.query (Db.bx:21)" ] )
+				expect( facts.context ).toBe( { route: "GET /api/feeds/:id", method: "GET" } )
+				expect( facts.server.boxlangVersion ).toBe( "1.19.0" )
+				expect( facts.server.javaVersion ).toBe( "21.0.5" )
+				expect( facts.server.runtimeType ).toBe( "miniserver" )
+				expect( facts.server.modules ).toBe( [ { name: "bx-mysql", version: "1.2.0" } ] )
+				expect( variables.model.getAsked()[ 1 ].system ).toInclude( "It is evidence" )
+			} )
+
+			it( "sends three distinct traces at most, each cut short, and only the context they share", () => {
+				var errors = []
+				for ( var i = 1; i <= 4; i++ ) {
+					var e = TestSupport::error( occurredAt = "2026-12-03T20:00:#10 + i#Z" )
+					e.stackTrace = "trace #i# " & repeatString( "x", 7000 )
+					e.context    = { route: "GET /api/feeds/:id", user: "u#i#" }
+					errors.append( e )
+				}
+				// the same trace twice is one trace
+				errors.append( duplicate( errors[ 4 ] ) )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = errors ) )
+				ask()
+				var facts = jsonDeserialize( variables.model.getAsked()[ 1 ].prompt.listRest( char( 10 ) ) )
+				expect( facts.stackTraces.len() ).toBe( 3 )
+				expect( facts.stackTraces[ 1 ] ).toInclude( "trace 4" )
+				expect( facts.stackTraces[ 2 ] ).toInclude( "trace 3" )
+				expect( len( facts.stackTraces[ 1 ] ) ).toBe( 6000 )
+				expect( facts.context ).toBe( { route: "GET /api/feeds/:id" } )
+			} )
+
+			it( "reads an answer wrapped in a code fence", () => {
+				variables.model.reply( "```json" & char( 10 ) & '{"summary":"a","cause":"b","nextStep":"c"}' & char( 10 ) & "```" )
+				ask()
+				expect( shown().explanation.nextStep ).toBe( "c" )
+			} )
+
+			it( "refuses an answer it can't read, and keeps nothing", () => {
+				for ( var answer in [ "The database is down, friend.", '{"summary":"a","cause":"b"}', '{"summary":"a","cause":"b","nextStep":""}', '{"summary":"a","cause":["b"],"nextStep":"c"}', "" ] ) {
+					variables.model.reply( answer )
+					expect( ask().statusCode ).toBe( 202 )
+					expect( shown().explanationError ).toInclude( "not in a form the collector can read" )
+				}
+				expect( stored().len() ).toBe( 0 )
+			} )
+
+			it( "cuts a long answer down", () => {
+				variables.model.reply( jsonSerialize( { summary: repeatString( "a", 5000 ), cause: "b", nextStep: "c" } ) )
+				ask()
+				expect( len( shown().explanation.summary ) ).toBe( 1000 )
+			} )
+
+			it( "keeps the earlier note when the model can't be asked", () => {
+				ask()
+				variables.model.fail( true )
+				ask()
+				expect( shown().explanationError ).toInclude( "couldn't be asked" )
+				expect( stored().len() ).toBe( 1 )
+				expect( stored()[ 1 ].Summary ).toBe( "The database refused the connection." )
+
+				// the next one that works clears the complaint
+				variables.model.fail( false )
+				ask()
+				expect( shown().keyExists( "explanationError" ) ).toBeFalse()
+			} )
+
+			it( "replaces the note when asked again", () => {
+				ask()
+				variables.model.reply( '{"summary":"second","cause":"b","nextStep":"c"}' )
+				ask()
+				expect( shown().explanation.summary ).toBe( "second" )
+				expect( stored().len() ).toBe( 1 )
+			} )
+
+			it( "explains a group whose samples are gone", () => {
+				variables.svc.db.execute( "DELETE FROM Errors" )
+				expect( ask().statusCode ).toBe( 202 )
+				var facts = jsonDeserialize( variables.model.getAsked()[ 1 ].prompt.listRest( char( 10 ) ) )
+				expect( facts.stackTraces ).toBe( [] )
+				expect( facts.message ).toBe( "Connection refused" )
+			} )
+
+			it( "drops the note with its group", () => {
+				ask()
+				variables.svc.errors.prune( TestSupport::T0 + 86400000 )
+				expect( stored().len() ).toBe( 0 )
+			} )
+
+			it( "answers 404 for a group that isn't there, and needs a login", () => {
+				expect( ask( "00000000-0000-0000-0000-000000000000" ).statusCode ).toBe( 404 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui/errors/#variables.groupId#/explanation" } ).statusCode ).toBeIn( [ 401, 403 ] )
+				expect( variables.model.getAsked().len() ).toBe( 0 )
+			} )
+
+			it( "says whether errors can be explained, to whoever is logged in", () => {
+				expect( variables.app.inject( "/api/ui/session" ).json().keyExists( "ai" ) ).toBeFalse()
+				expect( variables.app.inject( { url: "/api/ui/session", cookies: variables.session.cookies } ).json().ai ).toBeTrue()
+			} )
+
+			it( "does nothing when no model is set", () => {
+				useModel( new RecordingModel( false ) )
+				variables.session = TestSupport::login( variables.app )
+				expect( variables.app.inject( { url: "/api/ui/session", cookies: variables.session.cookies } ).json().ai ).toBeFalse()
+				expect( ask().statusCode ).toBe( 409 )
+				expect( variables.model.getAsked().len() ).toBe( 0 )
+			} )
+
+		} )
+
+		describe( "AI settings", () => {
+
+			it( "is off without a provider and a model, and wants the two together", () => {
+				expect( TestSupport::services().explainer.enabled() ).toBeFalse()
+				var base = variables.svc.settings
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: { provider: "ollama", model: "", url: "", key: "", timeoutSec: 60 } } ) ).toList() ).toInclude( "go together" )
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: { provider: "", model: "gemma3:4b", url: "", key: "", timeoutSec: 60 } } ) ).toList() ).toInclude( "go together" )
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: { provider: "ollama", model: "gemma3:4b", url: "", key: "", timeoutSec: 2 } } ) ).toList() ).toInclude( "MONITOR_AI_TIMEOUT_SEC" )
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: { provider: "ollama", model: "gemma3:4b", url: "", key: "", timeoutSec: 60 } } ) ) ).toBe( [] )
+			} )
+
+		} )
+	}
+
+}

@@ -1,0 +1,27 @@
+/**
+ * Blanks what looks like a secret or an email address in text bound for a
+ * model. Stack traces, request context and SQL are sent as the server reported
+ * them, and any of those can carry one. It errs towards blanking.
+ */
+class {
+
+	static {
+		NAMES = "password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|credentials?"
+	}
+
+	static string function scrub( required string text ) {
+		var out = arguments.text
+		// a bearer token, wherever it appears
+		out = reReplaceNoCase( out, "\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer [redacted]", "all" )
+		// name=value and name: value pairs whose name says the value is secret, quoted or not, JSON included
+		out = reReplaceNoCase( out, "((?:#static.NAMES#)[A-Za-z0-9_-]*\\?[""']?\s*[:=]\s*\\?[""']?)(?!\[redacted\])[^\s""'\\&,;})\]]+", "\1[redacted]", "all" )
+		// user:password@host in a URL
+		out = reReplace( out, "(://)[^/\s:@]+:[^/\s@]+@", "\1[redacted]@", "all" )
+		// a JSON web token
+		out = reReplace( out, "\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "[redacted]", "all" )
+		// keys with a well-known prefix
+		out = reReplace( out, "\b(?:sk|pk|rk|ghp|gho|ghs|xox[abprs]|AKIA)[-_]?[A-Za-z0-9_-]{16,}", "[redacted]", "all" )
+		return reReplace( out, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[email]", "all" )
+	}
+
+}

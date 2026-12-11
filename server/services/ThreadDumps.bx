@@ -1,0 +1,90 @@
+/**
+ * Thread dumps asked of a server's agent (docs/PROTOCOL.md, "Asking the emitter
+ * for something"). One row per server: asking replaces what was there, the next
+ * heartbeat is answered with the request, and the dump comes with the one after.
+ */
+class {
+
+	property name="db";
+	property name="clock";
+
+	static {
+		// an agent that hasn't answered in this long isn't going to: it is asked no more
+		PENDING_MS = 600000
+		MAX_CHARS  = 1000000
+	}
+
+	function init( required db, required clock ) {
+		variables.db    = arguments.db
+		variables.clock = arguments.clock
+		return this
+	}
+
+	void function request( required string serverId ) {
+		var id  = arguments.serverId
+		var now = variables.clock.now()
+		variables.db.inTransaction( () => {
+			variables.db.execute( "DELETE FROM ThreadDumps WHERE ServerId = ?", [ id ] )
+			variables.db.execute( "INSERT INTO ThreadDumps ( ServerId, RequestedAt ) VALUES ( ?, ? )", [ id, now ] )
+		} )
+	}
+
+	/** Whether this server's next heartbeat should be answered with the request. */
+	boolean function wanted( required string serverId ) {
+		return !variables.db.row(
+			"SELECT ServerId FROM ThreadDumps WHERE ServerId = ? AND TakenAt IS NULL AND RequestedAt >= ?",
+			[ arguments.serverId, variables.clock.now() - static.PENDING_MS ]
+		).isEmpty()
+	}
+
+	/** Keeps a dump that was asked for; one nobody asked for is dropped. */
+	void function receive( required string serverId, required string text, required numeric takenAt, any threadCount = "", boolean truncated = false ) {
+		if ( !len( arguments.text ) || !wanted( arguments.serverId ) ) {
+			return
+		}
+		var cut = len( arguments.text ) > static.MAX_CHARS
+		variables.db.execute(
+			"UPDATE ThreadDumps SET TakenAt = ?, ThreadCount = ?, Truncated = ?, Body = ? WHERE ServerId = ?",
+			[
+				arguments.takenAt,
+				{ value: arguments.threadCount, null: !len( arguments.threadCount ), sqltype: "integer" },
+				arguments.truncated || cut ? 1 : 0,
+				left( arguments.text, static.MAX_CHARS ),
+				arguments.serverId
+			]
+		)
+	}
+
+	/** {} when none was ever asked for; otherwise { requestedAt, waiting } and, once it is here, { takenAt, threadCount, truncated }. */
+	struct function status( required string serverId ) {
+		var found = variables.db.row( "SELECT RequestedAt, TakenAt, ThreadCount, Truncated FROM ThreadDumps WHERE ServerId = ?", [ arguments.serverId ] )
+		if ( found.isEmpty() ) {
+			return {}
+		}
+		var arrived = len( found.TakenAt ?: "" ) > 0
+		var result  = { requestedAt: found.RequestedAt, waiting: !arrived && found.RequestedAt >= variables.clock.now() - static.PENDING_MS }
+		if ( arrived ) {
+			result.takenAt   = found.TakenAt
+			result.truncated = found.Truncated == 1
+			if ( len( found.ThreadCount ?: "" ) ) {
+				result.threadCount = found.ThreadCount
+			}
+		}
+		return result
+	}
+
+	string function text( required string serverId ) {
+		var found = variables.db.row( "SELECT Body FROM ThreadDumps WHERE ServerId = ? AND TakenAt IS NOT NULL", [ arguments.serverId ] )
+		return found.isEmpty() ? "" : ( found.Body ?: "" )
+	}
+
+	/** Agents before 0.5.0 don't know the request. */
+	static boolean function capable( required string agentVersion ) {
+		var parts = listToArray( reReplace( arguments.agentVersion, "[^0-9.].*$", "" ), "." )
+		if ( parts.len() < 2 || !isNumeric( parts[ 1 ] ) || !isNumeric( parts[ 2 ] ) ) {
+			return false
+		}
+		return parts[ 1 ] > 0 || parts[ 2 ] >= 5
+	}
+
+}
