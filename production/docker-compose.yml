@@ -28,7 +28,7 @@ services:
     # the JVM sizes its heap (65%) and threads from these (Dockerfile, JAVA_OPTS);
     # without them it would size itself for the whole host
     mem_limit: ${COLLECTOR_MEMORY:-1g}
-    cpus: ${COLLECTOR_CPUS:-1}
+    cpus: ${COLLECTOR_CPUS:-2}
     env_file: production.env
     # it needs no Linux capabilities (8080 isn't a privileged port), and can't gain any
     cap_drop: [ALL]

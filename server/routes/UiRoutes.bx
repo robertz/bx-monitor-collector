@@ -1,5 +1,6 @@
 import services.ApiError;
 import services.ServerStore;
+import services.ThreadDumps;
 import services.Values;
 
 /**
@@ -30,7 +31,8 @@ class {
 
 	/** Open routes: who is logged in, logging in and out. */
 	static void function registerAuth( required router, required struct svc ) {
-		var auth    = arguments.svc.auth
+		var auth      = arguments.svc.auth
+		var explainer = arguments.svc.explainer
 		var limiter = boxExpressRateLimit( {
 			windowMs : 15 * 60 * 1000,
 			max      : arguments.svc.settings.admin.maxLoginAttempts,
@@ -54,6 +56,8 @@ class {
 			res.json( Values::compact( {
 				authenticated : len( user ) > 0,
 				user          : len( user ) ? user : javacast( "null", "" ),
+				// whether errors can be explained: only for whoever is logged in
+				ai            : len( user ) ? explainer.enabled() : javacast( "null", "" ),
 				csrfToken     : req.csrfToken()
 			} ) )
 		} )
@@ -71,7 +75,7 @@ class {
 			var uuid = createObject( "java", "java.util.UUID" )
 			req.session.csrfToken = ( uuid.randomUUID().toString() & uuid.randomUUID().toString() ).replace( "-", "", "all" )
 			req.session.user      = auth.getAdminUser()
-			res.json( { authenticated: true, user: req.session.user, csrfToken: req.session.csrfToken } )
+			res.json( { authenticated: true, user: req.session.user, ai: explainer.enabled(), csrfToken: req.session.csrfToken } )
 		} )
 
 		arguments.router.post( "/logout", ( req, res ) => {
@@ -100,6 +104,9 @@ class {
 		var keys       = arguments.svc.keys
 		var envKeys    = arguments.svc.settings.ingest.apiKeys.len()
 		var changes    = arguments.svc.changes
+		var explainer  = arguments.svc.explainer
+		var diagnoser  = arguments.svc.diagnoser
+		var dumps      = arguments.svc.dumps
 
 		/** Nudges, not data: "change" events naming what to fetch again (services/ChangeFeed.bx). */
 		arguments.router.get( "/stream", ( req, res ) => {
@@ -108,8 +115,9 @@ class {
 
 		arguments.router.get( "/servers", ( req, res ) => {
 			var now    = clock.now()
-			var counts  = heartbeats.errorCountsSince( now - static.DAY_MS )
-			var dropped = heartbeats.droppedCountsSince( now - static.DAY_MS )
+			var totals  = heartbeats.totalsSince( now - static.DAY_MS )
+			var counts  = totals.errors
+			var dropped = totals.dropped
 			var fresh   = errors.newCountsSince( now - static.DAY_MS )
 			// two hours of 5-minute bars, ending at the 5 minutes now is in: the last hour to draw, the one before to compare it with
 			var from    = now - now % static.RECENT.barMs + static.RECENT.barMs - static.RECENT.barMs * static.RECENT.bars
@@ -132,33 +140,95 @@ class {
 			if ( row.isEmpty() ) {
 				ApiError::notFound( "No such server" )
 			}
-			var range = static.rangeFor( req.query.range ?: "", heartbeats.oldestSince( row.Id, now - static.DAY_MS ), now )
+			var day   = heartbeats.summarySince( row.Id, now - static.DAY_MS )
+			var range = static.rangeFor( req.query.range ?: "", day.oldest, now )
 			var span  = static.RANGES[ range ]
-			var work  = heartbeats.workload( row.Id, now - static.HOUR_MS )
+			var work  = heartbeats.activity( row.Id, now - static.HOUR_MS, row.LastHeartbeatId ?: "" )
 			var extras = Values::json( row.Extras ?: "", {} )
+			var diagnosis = diagnoser.latest( row.Id )
+			var progress  = diagnoser.status( row.Id )
+			var dump      = dumps.status( row.Id )
 			res.json( Values::compact( {
 				now          : now,
-				server       : ServerStore::view( row, now, heartbeats.errorCountSince( row.Id, now - static.DAY_MS ), heartbeats.droppedCountsSince( now - static.DAY_MS )[ row.Id ] ?: 0 ),
+				server       : ServerStore::view( row, now, day.errors, day.dropped ),
 				checks       : Values::json( row.Checks ?: "", [] ),
 				range        : range,
 				rangeMs      : span.ms,
 				series       : heartbeats.series( row.Id, now - span.ms, span.bucketMs ),
 				bucketMs     : span.bucketMs,
 				checkTrouble : heartbeats.checkTrouble( row.Id, now - span.ms, span.bucketMs ),
-				topRoutes    : heartbeats.topRoutes( row.Id, now - static.HOUR_MS ),
+				topRoutes    : work.topRoutes,
 				errorGroups  : errors.groups( { serverId: row.Id, state: "open", limit: 20 } ),
 				// from the protocol's optional fields: empty, or left out, for a server that doesn't send them
 				pools        : isStruct( extras ) ? Values::list( extras, "pools" ) : [],
 				deploys      : servers.deploysSince( row.Id, now - span.ms ),
 				slowRequests : work.slowRequests,
-				database     : work.database ?: javacast( "null", "" )
+				database     : work.database ?: javacast( "null", "" ),
+				outbound     : work.outbound ?: javacast( "null", "" ),
+				tasks        : work.tasks,
+				logs         : work.logs ?: javacast( "null", "" ),
+				threads      : isStruct( extras ) && isStruct( extras.threads ?: "" ) ? extras.threads : javacast( "null", "" ),
+				machine      : isStruct( extras ) && isStruct( extras.os ?: "" ) ? extras.os : javacast( "null", "" ),
+				connectionPools : isStruct( extras ) ? Values::list( extras, "connectionPools" ) : [],
+				configDiffers   : servers.configDifferences( row ),
+				diagnosis    : diagnosis.isEmpty() ? javacast( "null", "" ) : diagnosis,
+				earlierDiagnoses : diagnoser.earlier( row.Id, 5 ),
+				// whether this server's agent can be asked for a thread dump, and where the last one asked for stands
+				canThreadDump    : ThreadDumps::capable( row.AgentVersion ?: "" ) ? true : javacast( "null", "" ),
+				threadDump       : dump.isEmpty() ? javacast( "null", "" ) : dump,
+				// a diagnosis runs after the request that asked for it: whether one is under way, and why the last one failed
+				diagnosing     : progress.diagnosing ? true : javacast( "null", "" ),
+				diagnosisError : len( progress.error ) ? progress.error : javacast( "null", "" )
 			} ) )
+		} )
+
+		/**
+		 * Starts the model reading this server's numbers and answers at once: 202, and the
+		 * server's page says `diagnosing` until the answer (or `diagnosisError`) is there.
+		 */
+		arguments.router.post( "/servers/:id/diagnosis", ( req, res ) => {
+			res.status( 202 ).json( diagnoser.start( req.params.id ) )
+		} )
+
+		/** What a person says about one finding: { verdict: "wrong" | "fixed" | "" }. The next diagnosis is told. */
+		arguments.router.post( "/servers/:id/diagnoses/:diagnosisId/findings/:index", ( req, res ) => {
+			if ( !isNumeric( req.params.diagnosisId ) || !isNumeric( req.params.index ) ) {
+				ApiError::notFound( "No such finding" )
+			}
+			var verdict = isStruct( req.body ?: "" ) && isSimpleValue( req.body.verdict ?: [] ) ? lcase( trim( req.body.verdict ) ) : ""
+			var judged  = diagnoser.judge( req.params.id, int( req.params.diagnosisId ), int( req.params.index ), verdict )
+			changes.changed( "servers" )
+			res.json( judged )
+		} )
+
+		/** Asks the server's agent for a thread dump: it comes with the heartbeat after next. */
+		arguments.router.post( "/servers/:id/thread-dump", ( req, res ) => {
+			var row = servers.find( req.params.id )
+			if ( row.isEmpty() ) {
+				ApiError::notFound( "No such server" )
+			}
+			if ( !ThreadDumps::capable( row.AgentVersion ?: "" ) ) {
+				ApiError::conflict( "This server's bx-monitor is too old to send a thread dump. It takes 0.5.0 or later." )
+			}
+			dumps.request( row.Id )
+			changes.changed( "servers" )
+			res.status( 202 ).json( dumps.status( row.Id ) )
+		} )
+
+		arguments.router.get( "/servers/:id/thread-dump", ( req, res ) => {
+			var status = dumps.status( req.params.id )
+			if ( !status.keyExists( "takenAt" ) ) {
+				ApiError::notFound( "No thread dump" )
+			}
+			status.text = dumps.text( req.params.id )
+			res.json( status )
 		} )
 
 		arguments.router.delete( "/servers/:id", ( req, res ) => {
 			if ( !servers.remove( req.params.id ) ) {
 				ApiError::notFound( "No such server" )
 			}
+			heartbeats.forget( req.params.id )
 			changes.changed( "servers,errors,keys" )
 			res.status( 204 ).end()
 		} )
@@ -264,7 +334,23 @@ class {
 			if ( group.isEmpty() ) {
 				ApiError::notFound( "No such error group" )
 			}
+			// an explanation runs after the request that asked for it: whether one is under way, and why the last one failed
+			var progress = explainer.status( req.params.id )
+			if ( progress.explaining ) {
+				group.explaining = true
+			}
+			if ( len( progress.error ) ) {
+				group.explanationError = progress.error
+			}
 			res.json( group )
+		} )
+
+		/**
+		 * Starts the model on one error group and answers at once: 202, and the group
+		 * says `explaining` until the answer (or `explanationError`) is there.
+		 */
+		arguments.router.post( "/errors/:id/explanation", ( req, res ) => {
+			res.status( 202 ).json( explainer.start( req.params.id ) )
 		} )
 	}
 

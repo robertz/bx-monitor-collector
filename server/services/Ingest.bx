@@ -25,6 +25,14 @@ class {
 		MAX_ROUTES         = 500
 		MAX_POOLS          = 50
 		MAX_DATASOURCES    = 50
+		MAX_HOSTS          = 200
+		MAX_TASKS          = 100
+		MAX_LOGS           = 100
+		MAX_SECTIONS       = 100
+		THREAD_STATES      = [ "runnable", "blocked", "waiting", "timedWaiting", "peak", "daemon", "deadlocked" ]
+		MACHINE            = [ "cpuCount", "loadAverage", "systemCpuLoad", "memoryTotalBytes", "memoryFreeBytes", "openFiles", "maxFiles" ]
+		POOL               = [ "active", "idle", "total", "waiting", "max" ]
+		MAX_PATH           = 200
 		// the protocol has an agent send five of each; a few more are taken
 		MAX_SLOWEST        = 20
 		MAX_ROUTE          = 500
@@ -34,7 +42,8 @@ class {
 		MAX_STACK_TRACE    = 64000
 	}
 
-	function init( required servers, required heartbeats, required errors, required db, required clock, required numeric heartbeatIntervalSec ) {
+	function init( required servers, required heartbeats, required errors, required db, required clock, required numeric heartbeatIntervalSec, dumps = "" ) {
+		variables.dumps                = arguments.dumps
 		variables.servers              = arguments.servers
 		variables.heartbeats           = arguments.heartbeats
 		variables.errors               = arguments.errors
@@ -81,6 +90,7 @@ class {
 			modules              : modulesOf( Values::list( p, "modules" ) ),
 			agentVersion         : Values::str( p, "agentVersion", 50 ),
 			appVersion           : Values::str( p, "appVersion", 100 ),
+			fingerprint          : fingerprintOf( Values::sub( p, "fingerprint" ) ),
 			startedAt            : Values::epochMs( p.startedAt ?: "", 0 ),
 			heartbeatIntervalSec : variables.heartbeatIntervalSec
 		}
@@ -93,7 +103,8 @@ class {
 		}
 	}
 
-	void function heartbeat( required struct payload ) {
+	/** Returns { requests }: what the agent is asked to send with its next heartbeat. */
+	struct function heartbeat( required struct payload ) {
 		requireVersion( arguments.payload )
 		var p      = arguments.payload
 		var target = knownServer( agentIdOf( p ) )
@@ -118,6 +129,8 @@ class {
 		var inFlight    = Values::sub( p, "inFlight" )
 		var counted     = len( Values::whole( inFlight, "count" ) ) > 0
 		var queries     = Values::sub( p, "queries" )
+		var calls       = Values::sub( p, "http" )
+		var logged      = Values::sub( p, "logs" )
 		var reported    = Values::list( p, "errors" ).filter( ( e ) => isStruct( e ) ).map( ( e ) => errorOf( e, now ) )
 		var beat = {
 			status             : status,
@@ -145,7 +158,15 @@ class {
 			queryCount         : Values::whole( queries, "count" ),
 			queryMs            : Values::amount( queries, "totalMs" ),
 			queryP95Ms         : Values::amount( queries, "p95Ms" ),
-			extras             : extrasOf( jvm, requests, queries, now )
+			httpCount          : Values::whole( calls, "count" ),
+			httpErrorCount     : Values::whole( calls, "errorCount" ),
+			httpMs             : Values::amount( calls, "totalMs" ),
+			status4xx          : Values::whole( requests, "status4xx" ),
+			status5xx          : Values::whole( requests, "status5xx" ),
+			queryErrorCount    : Values::whole( queries, "errorCount" ),
+			logWarnCount       : Values::whole( logged, "warnCount" ),
+			logErrorCount      : Values::whole( logged, "errorCount" ),
+			extras             : extrasOf( jvm, requests, queries, calls, Values::sub( p, "tasks" ), now ).append( diagnosticsOf( p, jvm, queries, logged, now ) )
 		}
 
 		var servers    = variables.servers
@@ -165,6 +186,14 @@ class {
 			knownServer( target.AgentId )
 			rethrow;
 		}
+		if ( isSimpleValue( variables.dumps ) ) {
+			return { requests: [] }
+		}
+		var dump = Values::sub( p, "threadDump" )
+		if ( isSimpleValue( dump.text ?: [] ) && len( dump.text ) ) {
+			variables.dumps.receive( target.Id, toString( dump.text ), Values::epochMs( dump.takenAt ?: "", now ), Values::whole( dump, "threadCount" ), isBoolean( dump.truncated ?: "" ) && dump.truncated )
+		}
+		return { requests: variables.dumps.wanted( target.Id ) ? [ "threadDump" ] : [] }
 	}
 
 	/**
@@ -217,21 +246,115 @@ class {
 	}
 
 	/** The optional lists of a heartbeat, each cut to its cap and to the fields the protocol names; a list that is empty is left out. */
-	private struct function extrasOf( required struct jvm, required struct requests, required struct queries, required numeric now ) {
+	private struct function extrasOf( required struct jvm, required struct requests, required struct queries, required struct calls, required struct tasks, required numeric now ) {
 		var at     = arguments.now
 		var extras = [ : ]
 		var lists  = [
 			pools        : capped( wellFormed( Values::list( arguments.jvm, "pools" ).map( ( pool ) => poolOf( pool ) ) ), static.MAX_POOLS ),
 			slowRequests : capped( wellFormed( Values::list( arguments.requests, "slowest" ).map( ( entry ) => slowRequestOf( entry, at ) ) ), static.MAX_SLOWEST ),
 			datasources  : capped( wellFormed( Values::list( arguments.queries, "byDatasource" ).map( ( entry ) => datasourceOf( entry ) ) ), static.MAX_DATASOURCES ),
-			slowQueries  : capped( wellFormed( Values::list( arguments.queries, "slowest" ).map( ( entry ) => slowQueryOf( entry, at ) ) ), static.MAX_SLOWEST )
+			slowQueries  : capped( wellFormed( Values::list( arguments.queries, "slowest" ).map( ( entry ) => slowQueryOf( entry, at ) ) ), static.MAX_SLOWEST ),
+			hosts        : capped( wellFormed( Values::list( arguments.calls, "byHost" ).map( ( entry ) => hostOf( entry ) ) ), static.MAX_HOSTS ),
+			slowCalls    : capped( wellFormed( Values::list( arguments.calls, "slowest" ).map( ( entry ) => slowCallOf( entry, at ) ) ), static.MAX_SLOWEST ),
+			tasks        : capped( wellFormed( Values::list( arguments.tasks, "byTask" ).map( ( entry ) => taskOf( entry, at ) ) ), static.MAX_TASKS )
 		]
+		if ( len( Values::amount( arguments.calls, "p95Ms" ) ) ) {
+			extras[ "httpP95Ms" ] = Values::amount( arguments.calls, "p95Ms" )
+		}
 		for ( var name in lists ) {
 			if ( lists[ name ].len() ) {
 				extras[ name ] = lists[ name ]
 			}
 		}
 		return extras
+	}
+
+	/** What 0.5.0 added that isn't charted: thread states, the machine, connection pools, failed queries, rollbacks and the per-log counts. */
+	private struct function diagnosticsOf( required struct p, required struct jvm, required struct queries, required struct logged, required numeric now ) {
+		var at      = arguments.now
+		var found   = [ : ]
+		var threads = numbersOf( Values::sub( arguments.jvm, "threads" ), static.THREAD_STATES )
+		var os      = Values::sub( arguments.p, "os" )
+		var machine = numbersOf( os, static.MACHINE )
+		var box     = numbersOf( Values::sub( os, "container" ), [ "memoryLimitBytes", "memoryUsedBytes" ] )
+		if ( !box.isEmpty() ) {
+			machine[ "container" ] = box
+		}
+		var lists = [
+			connectionPools : capped( wellFormed( Values::list( arguments.p, "connectionPools" ).map( ( entry ) => {
+				return isStruct( entry ) && len( Values::str( entry, "datasource" ) ) ? numbersOf( entry, static.POOL, [ datasource: Values::str( entry, "datasource" ) ] ) : {}
+			} ) ), static.MAX_DATASOURCES ),
+			failedQueries   : capped( wellFormed( Values::list( arguments.queries, "failed" ).map( ( entry ) => failedQueryOf( entry, at ) ) ), static.MAX_SLOWEST ),
+			logs            : capped( wellFormed( Values::list( arguments.logged, "byLog" ).map( ( entry ) => {
+				return isStruct( entry ) && len( Values::str( entry, "name" ) )
+					? { name: Values::str( entry, "name" ), warnCount: Values::count( entry, "warnCount" ), errorCount: Values::count( entry, "errorCount" ) }
+					: {}
+			} ) ), static.MAX_LOGS )
+		]
+		for ( var name in lists ) {
+			if ( lists[ name ].len() ) {
+				found[ name ] = lists[ name ]
+			}
+		}
+		if ( !threads.isEmpty() ) {
+			found[ "threads" ] = threads
+		}
+		if ( !machine.isEmpty() ) {
+			found[ "os" ] = machine
+		}
+		if ( Values::count( arguments.queries, "rollbacks" ) > 0 ) {
+			found[ "rollbacks" ] = Values::count( arguments.queries, "rollbacks" )
+		}
+		return found
+	}
+
+	/** `target` with each of `keys` that `source` has as a number of zero or more. */
+	private struct function numbersOf( required struct source, required array keys, struct target = [ : ] ) {
+		for ( var key in arguments.keys ) {
+			var value = Values::amount( arguments.source, key )
+			if ( len( value ) ) {
+				arguments.target[ key ] = value
+			}
+		}
+		return arguments.target
+	}
+
+	private struct function failedQueryOf( any entry, required numeric now ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::amount( arguments.entry, "durationMs" ) ) ) {
+			return {}
+		}
+		var found = withOptional(
+			[ datasource: Values::str( arguments.entry, "datasource" ), durationMs: Values::amount( arguments.entry, "durationMs" ) ],
+			{
+				sql     : Values::str( arguments.entry, "sql", static.MAX_SQL ),
+				message : Values::str( arguments.entry, "message", static.MAX_SQL ),
+				route   : Values::str( arguments.entry, "route", static.MAX_ROUTE )
+			}
+		)
+		found.at = Values::epochMs( arguments.entry.occurredAt ?: "", arguments.now )
+		return found
+	}
+
+	/** A registration's hashes as JSON, or "" when there is no configuration hash among them: only 16 hexadecimal characters are a hash. */
+	private string function fingerprintOf( required struct sent ) {
+		var isHash = ( any value ) => isSimpleValue( value ) && reFind( "^[0-9a-f]{16}$", value ) > 0
+		if ( !isHash( arguments.sent.config ?: "" ) ) {
+			return ""
+		}
+		var found    = [ config: arguments.sent.config, sections: [ : ] ]
+		var sections = Values::sub( arguments.sent, "sections" )
+		for ( var name in sections.keyArray().sort( "textnocase" ) ) {
+			if ( found.sections.count() < static.MAX_SECTIONS && len( name ) <= 100 && isHash( sections[ name ] ) ) {
+				found.sections[ name ] = sections[ name ]
+			}
+		}
+		if ( isHash( arguments.sent.jvmArgs ?: "" ) ) {
+			found[ "jvmArgs" ] = arguments.sent.jvmArgs
+		}
+		if ( len( Values::str( arguments.sent, "timezone", 64 ) ) ) {
+			found[ "timezone" ] = Values::str( arguments.sent, "timezone", 64 )
+		}
+		return jsonSerialize( found )
 	}
 
 	private array function wellFormed( required array items ) {
@@ -275,9 +398,10 @@ class {
 		return withOptional(
 			[ name: Values::str( arguments.entry, "name" ) ],
 			{
-				count   : Values::whole( arguments.entry, "count" ),
-				totalMs : Values::amount( arguments.entry, "totalMs" ),
-				p95Ms   : Values::amount( arguments.entry, "p95Ms" )
+				count      : Values::whole( arguments.entry, "count" ),
+				errorCount : Values::whole( arguments.entry, "errorCount" ),
+				totalMs    : Values::amount( arguments.entry, "totalMs" ),
+				p95Ms      : Values::amount( arguments.entry, "p95Ms" )
 			}
 		)
 	}
@@ -291,6 +415,51 @@ class {
 			{ sql: Values::str( arguments.entry, "sql", static.MAX_SQL ), route: Values::str( arguments.entry, "route", static.MAX_ROUTE ) }
 		)
 		found.at = Values::epochMs( arguments.entry.occurredAt ?: "", arguments.now )
+		return found
+	}
+
+	private struct function hostOf( any entry ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::str( arguments.entry, "name" ) ) ) {
+			return {}
+		}
+		return withOptional(
+			[ name: lcase( Values::str( arguments.entry, "name" ) ), count: Values::count( arguments.entry, "count" ), errorCount: Values::count( arguments.entry, "errorCount" ) ],
+			{ totalMs: Values::amount( arguments.entry, "totalMs" ), p95Ms: Values::amount( arguments.entry, "p95Ms" ) }
+		)
+	}
+
+	private struct function slowCallOf( any entry, required numeric now ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::str( arguments.entry, "host" ) ) || !len( Values::amount( arguments.entry, "durationMs" ) ) ) {
+			return {}
+		}
+		var status = Values::whole( arguments.entry, "status" )
+		var found  = withOptional(
+			[ host: lcase( Values::str( arguments.entry, "host" ) ), durationMs: Values::amount( arguments.entry, "durationMs" ) ],
+			{
+				method : ucase( Values::str( arguments.entry, "method", 10 ) ),
+				path   : Values::str( arguments.entry, "path", static.MAX_PATH ),
+				status : len( status ) && status >= 100 && status <= 599 ? status : "",
+				route  : Values::str( arguments.entry, "route", static.MAX_ROUTE )
+			}
+		)
+		found.at = Values::epochMs( arguments.entry.occurredAt ?: "", arguments.now )
+		return found
+	}
+
+	private struct function taskOf( any entry, required numeric now ) {
+		if ( !isStruct( arguments.entry ) || !len( Values::str( arguments.entry, "name" ) ) ) {
+			return {}
+		}
+		var found = withOptional(
+			[
+				scheduler  : Values::str( arguments.entry, "scheduler" ),
+				name       : Values::str( arguments.entry, "name" ),
+				count      : Values::count( arguments.entry, "count" ),
+				errorCount : Values::count( arguments.entry, "errorCount" )
+			],
+			{ totalMs: Values::amount( arguments.entry, "totalMs" ), maxMs: Values::amount( arguments.entry, "maxMs" ) }
+		)
+		found.lastRunAt = Values::epochMs( arguments.entry.lastRunAt ?: "", arguments.now )
 		return found
 	}
 

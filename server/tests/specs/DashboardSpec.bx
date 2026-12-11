@@ -143,6 +143,40 @@ class extends="testbox.system.BaseSpec" {
 				expect( variables.app.inject( { url: "/api/ui/servers/nope", cookies: session.cookies } ).statusCode ).toBe( 404 )
 			} )
 
+			it( "reads a server's hour of heartbeats once per heartbeat, not once per view", () => {
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				var since  = TestSupport::T0 - 3600000
+				var latest = () => variables.svc.servers.find( serverId ).LastHeartbeatId
+				var first  = variables.svc.heartbeats.activity( serverId, since, latest() )
+				expect( first.topRoutes ).toBe( variables.svc.heartbeats.topRoutes( serverId, since ) )
+				expect( first.slowRequests ).toBe( variables.svc.heartbeats.workload( serverId, since ).slowRequests )
+				expect( first.topRoutes[ 1 ].count ).toBe( 100 )
+
+				// the same heartbeat in the same minute: the kept answer, not another read
+				variables.svc.db.execute( "UPDATE Heartbeats SET Routes = '[]' WHERE ServerId = ?", [ serverId ] )
+				expect( variables.svc.heartbeats.activity( serverId, since, latest() ).topRoutes.len() ).toBe( first.topRoutes.len() )
+
+				// another heartbeat, or the minute turning, and it is read again
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				expect( variables.svc.heartbeats.activity( serverId, since, latest() ).topRoutes[ 1 ].count ).toBe( 100 )
+				variables.svc.db.execute( "UPDATE Heartbeats SET Routes = '[]' WHERE ServerId = ?", [ serverId ] )
+				expect( variables.svc.heartbeats.activity( serverId, since + 60000, latest() ).topRoutes ).toBe( [] )
+			} )
+
+			it( "counts a day's errors for one server and for all of them in one read each", () => {
+				var serverId = TestSupport::ingest( variables.app, "/register", TestSupport::registration() ).json().serverId
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+				var since = TestSupport::T0 - 86400000
+				var one   = variables.svc.heartbeats.summarySince( serverId, since )
+				expect( one.errors ).toBe( variables.svc.heartbeats.errorCountSince( serverId, since ) )
+				expect( one.oldest ).toBe( variables.svc.heartbeats.oldestSince( serverId, since ) )
+				var all = variables.svc.heartbeats.totalsSince( since )
+				expect( all.errors ).toBe( variables.svc.heartbeats.errorCountsSince( since ) )
+				expect( all.dropped ).toBe( variables.svc.heartbeats.droppedCountsSince( since ) )
+				expect( variables.svc.heartbeats.summarySince( "nobody", since ) ).toBe( { errors: 0, dropped: 0, oldest: 0 } )
+			} )
+
 			it( "lists error groups across servers, most recently seen first, and a group's samples", () => {
 				var session = TestSupport::login( variables.app )
 				var other   = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21"

@@ -4,6 +4,8 @@ export type ReportedStatus = 'ok' | 'degraded' | 'down'
 export interface Session {
   authenticated: boolean
   user?: string
+  /** Whether a model is set up to explain errors; missing until logged in. */
+  ai?: boolean
   csrfToken: string
 }
 
@@ -38,6 +40,8 @@ export interface Server {
   agentVersion: string
   /** The application's version, from an agent that is told it. */
   appVersion?: string
+  /** Hashes of the server's configuration, from an agent that sends them: they can be compared, not read. */
+  fingerprint?: ConfigFingerprint
   startedAt?: number
   registeredAt: number
   lastHeartbeatAt?: number
@@ -86,6 +90,14 @@ export interface SeriesPoint {
   inFlight?: number
   queryCount?: number
   queryMs?: number
+  httpCount?: number
+  httpErrorCount?: number
+  httpMs?: number
+  status4xx?: number
+  status5xx?: number
+  queryErrorCount?: number
+  logWarnCount?: number
+  logErrorCount?: number
 }
 
 export type RangeName = '1h' | '6h' | '24h'
@@ -104,6 +116,73 @@ export interface RouteStats {
   /** Queries the route's requests ran and the time they took; only from an agent that sees queries. */
   dbCount?: number
   dbMs?: number
+  /** Requests answered 4xx and 5xx; only from an agent that knows the status. */
+  status4xx?: number
+  status5xx?: number
+}
+
+export interface ConfigFingerprint {
+  config: string
+  sections: Record<string, string>
+  jvmArgs?: string
+  timezone?: string
+}
+
+/** Another server of the same name and environment whose configuration hashes differently. */
+export interface ConfigDifference {
+  id: string
+  host: string
+  sections: string[]
+  jvmArgs: boolean
+  timezone?: string
+}
+
+/** Live threads by state at the latest heartbeat. */
+export interface ThreadStates {
+  runnable?: number
+  blocked?: number
+  waiting?: number
+  timedWaiting?: number
+  peak?: number
+  daemon?: number
+  deadlocked?: number
+}
+
+/** The machine as the JVM sees it; each part is missing where the platform doesn't give it. */
+export interface Machine {
+  cpuCount?: number
+  loadAverage?: number
+  systemCpuLoad?: number
+  memoryTotalBytes?: number
+  memoryFreeBytes?: number
+  openFiles?: number
+  maxFiles?: number
+  container?: { memoryLimitBytes?: number; memoryUsedBytes?: number }
+}
+
+export interface ConnectionPool {
+  datasource: string
+  active?: number
+  idle?: number
+  total?: number
+  waiting?: number
+  max?: number
+}
+
+export interface FailedQuery {
+  sql?: string
+  message?: string
+  datasource: string
+  durationMs: number
+  route?: string
+  at: number
+}
+
+/** Warnings and errors the app logged in the last hour, by log. */
+export interface LogStats {
+  warnCount?: number
+  errorCount?: number
+  byLog: { name: string; warnCount: number; errorCount: number }[]
 }
 
 export interface MemoryPool {
@@ -131,6 +210,7 @@ export interface SlowRequest {
 export interface DatasourceStats {
   name: string
   count: number
+  errorCount?: number
   totalMs: number
   p95Ms: number
 }
@@ -151,8 +231,51 @@ export interface DatabaseStats {
   /** The part of them that requests ran. */
   requestCount?: number
   requestMs?: number
+  /** Queries the database refused, and transactions rolled back. */
+  errorCount?: number
+  rollbacks?: number
   datasources: DatasourceStats[]
   slowest: SlowQuery[]
+  failed?: FailedQuery[]
+}
+
+export interface HostStats {
+  name: string
+  count: number
+  errorCount: number
+  totalMs: number
+  p95Ms: number
+}
+
+export interface SlowCall {
+  host: string
+  method?: string
+  path?: string
+  status?: number
+  durationMs: number
+  route?: string
+  at: number
+}
+
+/** The last hour's outbound HTTP calls, from an agent that reports them. */
+export interface OutboundStats {
+  count?: number
+  errorCount?: number
+  totalMs?: number
+  p95Ms?: number
+  hosts: HostStats[]
+  slowest: SlowCall[]
+}
+
+/** One scheduled task's runs in the last hour. */
+export interface TaskStats {
+  scheduler: string
+  name: string
+  count: number
+  errorCount: number
+  totalMs: number
+  maxMs: number
+  lastRunAt: number
 }
 
 export interface ErrorGroup {
@@ -182,8 +305,46 @@ export interface ErrorSample {
   context: Record<string, unknown>
 }
 
+/** A model's read of an error group: a guess, kept until someone asks again. */
+export interface ErrorExplanation {
+  summary: string
+  cause: string
+  nextStep: string
+  model: string
+  createdAt: number
+}
+
 export interface ErrorGroupDetail extends ErrorGroup {
   samples: ErrorSample[]
+  explanation?: ErrorExplanation
+  /** A model is on it now: the answer, or `explanationError`, arrives with a later read. */
+  explaining?: boolean
+  explanationError?: string
+}
+
+export type FindingVerdict = 'wrong' | 'fixed'
+
+/** A model's read of a server's numbers: what it thinks is wrong and what to do. A guess; the last twenty are kept. */
+export interface ServerDiagnosis {
+  id: number
+  overview: string
+  /** `verdict` is what a person said about it; the next diagnosis is told. */
+  findings: { issue: string; evidence: string; fix: string; verdict?: FindingVerdict }[]
+  /** What the model said it couldn't tell from the numbers. */
+  unknowns: string[]
+  model: string
+  /** Who asked: a person, or the collector itself after a deploy or an alert. */
+  reason: 'asked' | 'deploy' | 'alert'
+  createdAt: number
+}
+
+/** The last thread dump asked of a server's agent: waited for, or here (`takenAt`), or never sent. */
+export interface ThreadDumpStatus {
+  requestedAt: number
+  waiting: boolean
+  takenAt?: number
+  threadCount?: number
+  truncated?: boolean
 }
 
 export interface ServerDetail {
@@ -203,6 +364,21 @@ export interface ServerDetail {
   deploys: Deploy[]
   slowRequests: SlowRequest[]
   database?: DatabaseStats
+  outbound?: OutboundStats
+  tasks?: TaskStats[]
+  logs?: LogStats
+  threads?: ThreadStates
+  machine?: Machine
+  connectionPools?: ConnectionPool[]
+  configDiffers?: ConfigDifference[]
+  diagnosis?: ServerDiagnosis
+  earlierDiagnoses?: ServerDiagnosis[]
+  /** Its bx-monitor is new enough (0.5.0) to be asked for a thread dump. */
+  canThreadDump?: boolean
+  threadDump?: ThreadDumpStatus
+  /** A diagnosis runs after the request that asked for it: whether one is under way, and why the last one failed. */
+  diagnosing?: boolean
+  diagnosisError?: string
 }
 
 export type ErrorWindow = '1h' | '24h' | '7d' | '30d' | 'all'

@@ -1,0 +1,157 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingSender;
+import tests.helpers.RecordingModel;
+import services.Alerts;
+import services.Bootstrap;
+import services.IncidentSummary;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+		variables.app = TestSupport::app( variables.svc )
+	}
+
+	private function watchWith( required model, boolean on = true ) {
+		variables.model  = arguments.model
+		variables.sender = new RecordingSender()
+		variables.alerts = new Alerts(
+			variables.svc.db, variables.svc.servers, variables.svc.clock, variables.sender, "https://monitor.example/", 0, { heapPercent: 20 },
+			new IncidentSummary( variables.svc.db, variables.svc.servers, arguments.model, arguments.on )
+		)
+	}
+
+	function run() {
+		describe( "Incident summaries on alerts", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				var model = new RecordingModel()
+				model.reply( "Heap was flat and requests were normal right up to the last heartbeat.  " & char( 10 ) & "Check whether the process is still running." )
+				watchWith( model )
+				TestSupport::ingest( variables.app, "/register", TestSupport::registration() )
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( errors = [ TestSupport::error() ] ) )
+			} )
+
+			var lose = () => {
+				variables.alerts.check()
+				variables.svc.clock.advance( 160000 )
+				return variables.alerts.check()
+			}
+			var factsAsked = ( numeric which = 1 ) => jsonDeserialize( variables.model.getAsked()[ which ].prompt.listRest( char( 10 ) ) )
+
+			it( "adds the model's note to a lost-server alert, before the link", () => {
+				var sent = lose().filter( ( p ) => p.event == "server.lost" )
+				expect( sent.len() ).toBe( 1 )
+				var note = "Heap was flat and requests were normal right up to the last heartbeat. Check whether the process is still running."
+				expect( sent[ 1 ].summary ).toBe( note )
+				expect( sent[ 1 ].text ).toBe(
+					"feedhouse-prod (production) is lost: no heartbeat since 2026-12-03T20:00:00Z." & char( 10 ) & note & char( 10 ) & sent[ 1 ].link
+				)
+				expect( variables.model.getAsked().len() ).toBe( 1 )
+				expect( variables.model.getAsked()[ 1 ].timeoutSec ).toBe( 15 )
+			} )
+
+			it( "tells the model the alert and what the server reported before it", () => {
+				lose()
+				var facts = factsAsked()
+				expect( facts.alert.event ).toBe( "server.lost" )
+				expect( facts.alert.text ).toInclude( "is lost" )
+				expect( facts.server.boxlangVersion ).toBe( "1.19.0" )
+				expect( facts.heartbeats.len() ).toBe( 1 )
+				expect( facts.heartbeats[ 1 ].secondsBefore ).toBe( 160 )
+				expect( facts.heartbeats[ 1 ].heapPercent ).toBe( 25 )
+				expect( facts.heartbeats[ 1 ].p95Ms ).toBe( 61.5 )
+				expect( facts.heartbeats[ 1 ].failedRequests ).toBe( 2 )
+				expect( facts.heartbeats[ 1 ].checksNotOk ).toBe( [] )
+				expect( facts.newErrors ).toBe( [ { type: "database", message: "Connection refused", count: 1 } ] )
+				expect( facts.deploys ).toBe( [] )
+			} )
+
+			it( "summarizes a failing check and a crossed threshold, and no good news or new errors", () => {
+				var first = variables.alerts.check()
+				expect( first.map( ( p ) => p.event ) ).toBe( [ "errors.new" ] )
+				expect( first[ 1 ].keyExists( "summary" ) ).toBeFalse()
+				expect( variables.model.getAsked() ).toBeEmpty()
+				var failing = TestSupport::heartbeat()
+				failing.checks[ 1 ].status = "error"
+				failing.checks[ 1 ].detail = "Connection refused"
+				// 25% of heap, over the 20% limit set here, for two heartbeats running
+				TestSupport::ingest( variables.app, "/heartbeat", failing )
+				var bad = variables.alerts.check()
+				expect( bad.filter( ( p ) => p.keyExists( "summary" ) ).map( ( p ) => p.event ).sort( "text" ) ).toBe( [ "check.failing", "threshold.exceeded" ] )
+				expect( factsAsked().heartbeats.last().checksNotOk[ 1 ].name ).toBe( "datasource:main" )
+				var asked = variables.model.getAsked().len()
+
+				var fine = TestSupport::heartbeat()
+				fine.jvm.heapUsedBytes = 1048576
+				TestSupport::ingest( variables.app, "/heartbeat", fine )
+				var good = variables.alerts.check()
+				expect( good.map( ( p ) => p.event ).sort( "text" ) ).toBe( [ "check.recovered", "threshold.recovered" ] )
+				expect( good.filter( ( p ) => p.keyExists( "summary" ) ) ).toBeEmpty()
+				expect( variables.model.getAsked().len() ).toBe( asked )
+			} )
+
+			it( "sends the alert plain when the model fails or says nothing", () => {
+				variables.model.fail( true )
+				var sent = lose().filter( ( p ) => p.event == "server.lost" )
+				expect( sent.len() ).toBe( 1 )
+				expect( sent[ 1 ].keyExists( "summary" ) ).toBeFalse()
+				expect( sent[ 1 ].text ).toBe( "feedhouse-prod (production) is lost: no heartbeat since 2026-12-03T20:00:00Z." & char( 10 ) & sent[ 1 ].link )
+			} )
+
+			it( "cuts a long answer down", () => {
+				variables.model.reply( repeatString( "word ", 400 ) )
+				expect( len( lose().filter( ( p ) => p.event == "server.lost" )[ 1 ].summary ) ).toBeLTE( 600 )
+			} )
+
+			it( "asks nothing while the switch is off, or with no model", () => {
+				watchWith( new RecordingModel(), false )
+				expect( lose().filter( ( p ) => p.event == "server.lost" )[ 1 ].keyExists( "summary" ) ).toBeFalse()
+				expect( variables.model.getAsked() ).toBeEmpty()
+
+				TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat() )
+				watchWith( new RecordingModel( false ), true )
+				lose()
+				expect( variables.model.getAsked() ).toBeEmpty()
+			} )
+
+			it( "asks for three summaries a run at most, and still sends every alert", () => {
+				for ( var i = 1; i <= 4; i++ ) {
+					var agentId = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c2#i#"
+					TestSupport::ingest( variables.app, "/register", TestSupport::registration( agentId, "extra-#i#" ) )
+					TestSupport::ingest( variables.app, "/heartbeat", TestSupport::heartbeat( agentId ) )
+				}
+				var lost = lose().filter( ( p ) => p.event == "server.lost" )
+				expect( lost.len() ).toBe( 5 )
+				expect( lost.filter( ( p ) => p.keyExists( "summary" ) ).len() ).toBe( 3 )
+				expect( variables.model.getAsked().len() ).toBe( 3 )
+			} )
+
+			it( "doesn't ask again for an alert the webhook refused", () => {
+				variables.alerts.check()
+				variables.sender.fail( true )
+				variables.svc.clock.advance( 160000 )
+				expect( variables.alerts.check().filter( ( p ) => p.event == "server.lost" ) ).toBeEmpty()
+				expect( variables.alerts.check().filter( ( p ) => p.event == "server.lost" ) ).toBeEmpty()
+				variables.sender.fail( false )
+				var sent = variables.alerts.check().filter( ( p ) => p.event == "server.lost" )
+				expect( sent.len() ).toBe( 1 )
+				expect( sent[ 1 ].summary ).toInclude( "Heap was flat" )
+				expect( variables.model.getAsked().len() ).toBe( 1 )
+			} )
+
+			it( "needs a model to be switched on", () => {
+				var base = variables.svc.settings
+				var ai   = { provider: "", model: "", url: "", key: "", timeoutSec: 60, alertSummaries: true }
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: ai } ) ).toList() ).toInclude( "MONITOR_AI_ALERT_SUMMARIES needs a model" )
+				ai.provider = "ollama"
+				ai.model    = "gemma3:4b"
+				expect( Bootstrap::problems( duplicate( base ).append( { ai: ai } ) ) ).toBe( [] )
+			} )
+
+		} )
+	}
+
+}

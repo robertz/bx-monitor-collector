@@ -1,0 +1,105 @@
+import services.ApiError;
+
+/**
+ * The record of model work a person asked for: what is running, how the last
+ * one for a subject ended, and how many were started this hour. Kept in the
+ * database, so a page still knows after a restart.
+ */
+class {
+
+	property name="db";
+	property name="clock";
+	property name="maxPerHour" type="numeric";
+
+	static {
+		// longer than any model timeout allowed: a job older than this died without saying so
+		STALE_MS = 660000
+		HOUR_MS  = 3600000
+		KEEP_MS  = 86400000
+	}
+
+	function init( required db, required clock, numeric maxPerHour = 30 ) {
+		variables.db         = arguments.db
+		variables.clock      = arguments.clock
+		variables.maxPerHour = arguments.maxPerHour
+		return this
+	}
+
+	/** False when one is already running for this subject. Past the hour's cap it is a 429, and nothing starts. */
+	boolean function begin( required string kind, required string subjectId ) {
+		var now = variables.clock.now()
+		if ( status( arguments.kind, arguments.subjectId ).running ) {
+			return false
+		}
+		if ( startedSince( now - static.HOUR_MS ) >= variables.maxPerHour ) {
+			throw(
+				type    = "Api.TooMany",
+				message = "That's #variables.maxPerHour# asks of the model in an hour, which is the limit (MONITOR_AI_MAX_PER_HOUR). Try again later."
+			)
+		}
+		variables.db.execute( "DELETE FROM ModelJobs WHERE StartedAt < ?", [ now - static.KEEP_MS ] )
+		variables.db.execute(
+			"INSERT INTO ModelJobs (Kind, SubjectId, StartedAt) VALUES (?, ?, ?)",
+			[ arguments.kind, arguments.subjectId, now ]
+		)
+		return true
+	}
+
+	/** Ends whatever is running for this subject; `error` "" means it worked. */
+	void function finish( required string kind, required string subjectId, string error = "" ) {
+		variables.db.execute(
+			"UPDATE ModelJobs SET FinishedAt = ?, Error = ? WHERE Kind = ? AND SubjectId = ? AND FinishedAt IS NULL",
+			[ variables.clock.now(), left( arguments.error, 1000 ), arguments.kind, arguments.subjectId ]
+		)
+	}
+
+	/** { running, error }: the newest job for this subject. One that never ended stops counting as running once stale. */
+	struct function status( required string kind, required string subjectId ) {
+		var newest = variables.db.rows(
+			"SELECT StartedAt, FinishedAt, Error FROM ModelJobs WHERE Kind = ? AND SubjectId = ? ORDER BY Id DESC",
+			[ arguments.kind, arguments.subjectId ]
+		)
+		if ( newest.isEmpty() ) {
+			return { running: false, error: "" }
+		}
+		var job = newest[ 1 ]
+		if ( isNull( job.FinishedAt ) || !len( job.FinishedAt ) ) {
+			var fresh = variables.clock.now() - job.StartedAt < static.STALE_MS
+			return { running: fresh, error: fresh ? "" : "The model never came back. Ask again." }
+		}
+		return { running: false, error: job.Error ?: "" }
+	}
+
+	numeric function startedSince( required numeric since ) {
+		return variables.db.rows( "SELECT COUNT(*) AS Started FROM ModelJobs WHERE StartedAt >= ? AND Kind NOT LIKE 'auto-%'", [ arguments.since ] )[ 1 ].Started
+	}
+
+	/** A mark that something was tried, kept a day like any job: not an ask of the model, so not counted as one. */
+	void function note( required string kind, required string subjectId ) {
+		var now = variables.clock.now()
+		variables.db.execute(
+			"INSERT INTO ModelJobs (Kind, SubjectId, StartedAt, FinishedAt, Error) VALUES (?, ?, ?, ?, '')",
+			[ arguments.kind, arguments.subjectId, now, now ]
+		)
+	}
+
+	/** How many marks of a kind since a time; for one subject when it is named. */
+	numeric function notedSince( required string kind, required numeric since, string subjectId = "" ) {
+		if ( len( arguments.subjectId ) ) {
+			return variables.db.rows(
+				"SELECT COUNT(*) AS Noted FROM ModelJobs WHERE Kind = ? AND StartedAt >= ? AND SubjectId = ?",
+				[ arguments.kind, arguments.since, arguments.subjectId ]
+			)[ 1 ].Noted
+		}
+		return variables.db.rows( "SELECT COUNT(*) AS Noted FROM ModelJobs WHERE Kind = ? AND StartedAt >= ?", [ arguments.kind, arguments.since ] )[ 1 ].Noted
+	}
+
+	/** At startup: whatever was running went down with the process that ran it. Returns how many. */
+	numeric function abandon() {
+		return variables.db.execute(
+			"UPDATE ModelJobs SET FinishedAt = ?, Error = ? WHERE FinishedAt IS NULL",
+			[ variables.clock.now(), "The collector restarted before the model answered. Ask again." ]
+		).recordCount
+	}
+
+}

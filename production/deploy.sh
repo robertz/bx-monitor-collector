@@ -22,6 +22,11 @@ setting() {
 repo_url=$(setting REPO_URL)
 repo_ref=$(setting REPO_REF)
 deploy_key=$(setting DEPLOY_KEY)
+cpus=$(setting COLLECTOR_CPUS)
+if [[ -n $cpus ]] && awk -v n="$cpus" 'BEGIN { exit !( n < 2 ) }'; then
+	echo "COLLECTOR_CPUS=$cpus in $here/.env: the collector needs 2 or more" >&2
+	exit 1
+fi
 repo_url=${repo_url:-https://github.com/robertz/bx-monitor-collector.git}
 repo_ref=${repo_ref:-main}
 if [[ -n $deploy_key ]]; then

@@ -58,6 +58,14 @@ class {
 		}
 	}
 
+	/** The JSON object inside a model's reply, which may wrap it in a code fence or a sentence; "" when there is none. */
+	static function jsonWithin( required string text ) {
+		var from = find( "{", arguments.text )
+		var to   = len( arguments.text ) - find( "}", reverse( arguments.text ) ) + 1
+		var body = from > 0 && to > from ? mid( arguments.text, from, to - from + 1 ) : ""
+		return isJSON( body ) ? jsonDeserialize( body ) : ""
+	}
+
 	/** A column read back: a number, or null for NULL (which the driver hands over as ""). */
 	static function numberOrNull( any value ) {
 		if ( isNull( arguments.value ) || !isSimpleValue( arguments.value ) || !len( arguments.value ) ) {

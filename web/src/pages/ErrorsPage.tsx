@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useErrorGroup, useErrorGroups, useSetErrorState } from '../api/hooks'
+import { useErrorGroup, useErrorGroups, useExplainError, useSession, useSetErrorState } from '../api/hooks'
 import ErrorType from '../components/ErrorType'
-import type { ErrorAction, ErrorFilters, ErrorGroup, ErrorList, ErrorSample, ErrorState, ErrorWindow } from '../api/types'
+import type { ErrorAction, ErrorExplanation, ErrorFilters, ErrorGroup, ErrorList, ErrorSample, ErrorState, ErrorWindow } from '../api/types'
 import CopyButton from '../components/CopyButton'
 import TrendBars from '../components/TrendBars'
 import { useCollectorNow } from '../lib/clock'
@@ -393,6 +393,7 @@ function Samples({ group, titled }: { group: ErrorGroup; titled: boolean }) {
   return (
     <section className="samples-of">
       {heading}
+      <Explanation groupId={group.id} explanation={detail.data.explanation} running={detail.data.explaining === true} failure={detail.data.explanationError} />
       {samples.length === 0 && <p className="muted">The samples for this error are past retention; the count remains.</p>}
       {samples.length > 0 && (
         <p className="muted">
@@ -405,6 +406,55 @@ function Samples({ group, titled }: { group: ErrorGroup; titled: boolean }) {
         <SampleBatch key={batch.samples[0].id} batch={batch} />
       ))}
     </section>
+  )
+}
+
+/** What a model made of this error, when one is set up or left a note earlier. Its words are shown as text, never as markup. */
+function Explanation({ groupId, explanation, running, failure }: { groupId: string; explanation?: ErrorExplanation; running: boolean; failure?: string }) {
+  const canAsk = useSession().data?.ai === true
+  const explain = useExplainError(groupId)
+  if (!explanation && !canAsk && !running) return null
+  const busy = running || explain.isPending
+  const problem = explain.isError ? explain.error.message : failure
+  return (
+    <aside className="explanation" aria-label="Explanation">
+      {explanation && (
+        <>
+          <dl>
+            <div>
+              <dt>What happened</dt>
+              <dd>{explanation.summary}</dd>
+            </div>
+            <div>
+              <dt>Likely cause</dt>
+              <dd>{explanation.cause}</dd>
+            </div>
+            <div>
+              <dt>Where to look first</dt>
+              <dd>{explanation.nextStep}</dd>
+            </div>
+          </dl>
+          <p className="muted explanation-source">
+            A guess from <span className="mono">{explanation.model}</span>, {dateTime(explanation.createdAt)}. Check it against the trace.
+          </p>
+        </>
+      )}
+      {canAsk && (
+        <button type="button" className="button quiet" disabled={busy} onClick={() => explain.mutate()}>
+          {busy ? 'Explaining…' : explanation ? 'Explain again' : 'Explain this error'}
+        </button>
+      )}
+      {busy && (
+        <p className="muted" role="status">
+          A model is reading the trace. You can leave this page; the answer will be here when it’s done.
+        </p>
+      )}
+      {!busy && problem && (
+        <p className="form-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </aside>
   )
 }
 

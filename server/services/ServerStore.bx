@@ -82,7 +82,7 @@ class {
 		}
 		variables.db.execute(
 			"UPDATE Servers SET Name = ?, Environment = ?, Tags = ?, Host = ?, BoxlangVersion = ?, JavaVersion = ?, Os = ?, RuntimeType = ?,
-				Modules = ?, AgentVersion = ?, AppVersion = ?, StartedAt = ?, RegisteredAt = ?, StoppedAt = NULL, StopReason = NULL, HeartbeatIntervalSec = ?
+				Modules = ?, AgentVersion = ?, AppVersion = ?, Fingerprint = ?, StartedAt = ?, RegisteredAt = ?, StoppedAt = NULL, StopReason = NULL, HeartbeatIntervalSec = ?
 			WHERE Id = ?",
 			fields( arguments.info, arguments.now ).append( existing.Id )
 		)
@@ -92,9 +92,9 @@ class {
 	private string function create( required struct info, required numeric now ) {
 		var id = lcase( createObject( "java", "java.util.UUID" ).randomUUID().toString() )
 		variables.db.execute(
-			"INSERT INTO Servers ( Name, Environment, Tags, Host, BoxlangVersion, JavaVersion, Os, RuntimeType, Modules, AgentVersion, AppVersion,
+			"INSERT INTO Servers ( Name, Environment, Tags, Host, BoxlangVersion, JavaVersion, Os, RuntimeType, Modules, AgentVersion, AppVersion, Fingerprint,
 				StartedAt, RegisteredAt, HeartbeatIntervalSec, Id, AgentId )
-			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+			VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
 			fields( arguments.info, arguments.now ).append( id ).append( lcase( arguments.info.agentId ) )
 		)
 		return id
@@ -113,6 +113,7 @@ class {
 			jsonSerialize( arguments.info.modules ),
 			arguments.info.agentVersion,
 			arguments.info.appVersion ?: "",
+			Values::nullable( arguments.info.fingerprint ?: "" ),
 			Values::nullable( arguments.info.startedAt, "bigint" ),
 			arguments.now,
 			arguments.info.heartbeatIntervalSec
@@ -149,6 +150,43 @@ class {
 		return variables.db.execute( "DELETE FROM Deploys WHERE DeployedAt < ?", [ arguments.before ] ).recordCount
 	}
 
+	/**
+	 * The servers that share this one's name and environment and whose configuration
+	 * hashes to something else: [ { id, host, sections, jvmArgs, timezone } ], sections
+	 * being the names that differ or that only one of the two has. timezone is the
+	 * other server's, and there only when it differs.
+	 */
+	array function configDifferences( required struct row ) {
+		var mine = Values::json( arguments.row.Fingerprint ?: "", {} )
+		if ( !isStruct( mine ) || !len( mine.config ?: "" ) ) {
+			return []
+		}
+		var own = isStruct( mine.sections ?: "" ) ? mine.sections : {}
+		return variables.db.rows(
+			"SELECT Id, Host, Fingerprint FROM Servers WHERE Name = ? AND Environment = ? AND Id <> ? AND Fingerprint IS NOT NULL ORDER BY Host, Id",
+			[ arguments.row.Name, arguments.row.Environment, arguments.row.Id ]
+		).map( ( r ) => {
+			var theirs = Values::json( r.Fingerprint, {} )
+			if ( !isStruct( theirs ) || compare( theirs.config ?: "", mine.config ) == 0 && compare( theirs.jvmArgs ?: "", mine.jvmArgs ?: "" ) == 0 && compare( theirs.timezone ?: "", mine.timezone ?: "" ) == 0 ) {
+				return {}
+			}
+			var other = isStruct( theirs.sections ?: "" ) ? theirs.sections : {}
+			var names = {}
+			names.append( own )
+			names.append( other )
+			var found = {
+				id       : r.Id,
+				host     : r.Host,
+				sections : names.keyArray().filter( ( name ) => compare( own[ name ] ?: "", other[ name ] ?: "" ) != 0 ).sort( "textnocase" ),
+				jvmArgs  : compare( theirs.jvmArgs ?: "", mine.jvmArgs ?: "" ) != 0
+			}
+			if ( compare( theirs.timezone ?: "", mine.timezone ?: "" ) != 0 ) {
+				found.timezone = theirs.timezone ?: ""
+			}
+			return found
+		} ).filter( ( found ) => !found.isEmpty() )
+	}
+
 	array function environments() {
 		return variables.db.rows( "SELECT DISTINCT Environment FROM Servers WHERE Environment <> '' ORDER BY Environment" ).map( ( r ) => r.Environment )
 	}
@@ -170,6 +208,7 @@ class {
 			modules              : Values::json( r.Modules, [] ),
 			agentVersion         : r.AgentVersion,
 			appVersion           : Values::stringOrNull( r.AppVersion ?: "" ),
+			fingerprint          : len( r.Fingerprint ?: "" ) ? Values::json( r.Fingerprint, javacast( "null", "" ) ) : javacast( "null", "" ),
 			startedAt            : Values::numberOrNull( r.StartedAt ?: "" ),
 			registeredAt         : r.RegisteredAt,
 			lastHeartbeatAt      : Values::numberOrNull( r.LastHeartbeatAt ?: "" ),

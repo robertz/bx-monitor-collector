@@ -1,0 +1,331 @@
+import tests.helpers.TestSupport;
+import tests.helpers.RecordingModel;
+import tests.helpers.RecordingSender;
+import services.AutoDiagnosis;
+import services.Diagnoser;
+import services.Explainer;
+
+class extends="testbox.system.BaseSpec" {
+
+	static {
+		AGENT   = "6f1c2c1e-6a4e-4f0e-9a5e-2d8c3b1f7a10"
+		CLEAN   = '{"overview":"Running clean.","findings":[],"unknowns":[]}'
+		FOUND   = '{"overview":"One route is slow.","findings":[{"issue":"Slow reports","evidence":"GET /reports/:id took 4210 ms.","fix":"Index feeds.id."},{"issue":"Heap climbing","evidence":"Heap went from 20% to 25%.","fix":"Watch it."}],"unknowns":["Whether the slow query uses an index.","  "]}'
+		MINUTE  = 60000
+		HOUR    = 3600000
+	}
+
+	function beforeAll() {
+		variables.svc = TestSupport::services()
+	}
+
+	/** `pause` stands in for waiting on an agent: it gets the chance to send what was asked for. */
+	private function useModel( required model, pause = "" ) {
+		variables.model = arguments.model
+		variables.svc.diagnoser = new Diagnoser(
+			variables.svc.db, variables.svc.servers, variables.svc.heartbeats, variables.svc.errors, arguments.model, variables.svc.clock,
+			variables.svc.jobs, variables.svc.changes, ( job ) => job(), variables.svc.dumps, isSimpleValue( arguments.pause ) ? ( ms ) => {} : arguments.pause
+		)
+		variables.svc.explainer = new Explainer(
+			variables.svc.errors, variables.svc.servers, arguments.model, variables.svc.clock, variables.svc.jobs, variables.svc.changes, ( job ) => job(), variables.svc.heartbeats
+		)
+		variables.sender   = new RecordingSender()
+		variables.svc.auto = new AutoDiagnosis( variables.svc.db, variables.svc.diagnoser, variables.svc.jobs, variables.svc.clock, variables.sender, true, 3, "https://monitor.example" )
+		variables.app      = TestSupport::app( variables.svc )
+	}
+
+	private struct function registration( string agentVersion = "0.5.0", string startedAt = "2026-12-03T19:00:00Z", string agentId = static.AGENT, string name = "feedhouse-prod" ) {
+		var body          = TestSupport::registration( arguments.agentId, arguments.name )
+		body.agentVersion = arguments.agentVersion
+		body.startedAt    = arguments.startedAt
+		return body
+	}
+
+	function run() {
+		describe( "What the model is told, and what it may ask", () => {
+
+			beforeEach( () => {
+				TestSupport::resetDatabase( variables.svc )
+				variables.svc.clock.set( TestSupport::T0 )
+				var model = new RecordingModel()
+				model.reply( static.FOUND )
+				useModel( model )
+				variables.serverId = TestSupport::ingest( variables.app, "/register", registration() ).json().serverId
+				variables.session  = TestSupport::login( variables.app )
+			} )
+
+			var beat   = ( struct body = TestSupport::fullHeartbeat() ) => TestSupport::ingest( variables.app, "/heartbeat", body )
+			var post   = ( required string path, struct body = {} ) => variables.app.inject( {
+				method  : "POST",
+				url     : "/api/ui" & path,
+				cookies : variables.session.cookies,
+				headers : { "X-CSRF-Token": variables.session.csrfToken },
+				body    : body
+			} )
+			var fetch  = ( required string path ) => variables.app.inject( { url: "/api/ui" & path, cookies: variables.session.cookies } )
+			var page   = () => fetch( "/servers/#variables.serverId#" ).json()
+			var ask    = () => post( "/servers/#variables.serverId#/diagnosis" )
+			var asked  = ( numeric nth = 1 ) => variables.model.getAsked()[ nth ]
+			var facts  = ( numeric nth = 1 ) => jsonDeserialize( asked( nth ).prompt.listRest( char( 10 ) ).listFirst( char( 10 ) ) )
+
+			it( "explains its numbers to the model, and keeps what the model says it can't tell", () => {
+				beat()
+				ask()
+				expect( asked().system ).toInclude( "worst single heartbeat" )
+				expect( asked().system ).toInclude( "unknowns" )
+				expect( page().diagnosis.unknowns ).toBe( [ "Whether the slow query uses an index." ] )
+				expect( facts().lastHourTotals.requests ).toBe( 120 )
+				expect( facts().lastHourTotals.heartbeats ).toBe( 1 )
+			} )
+
+			it( "sends the same hour yesterday when the server was reporting then", () => {
+				beat()
+				ask()
+				expect( facts().keyExists( "sameHourYesterday" ) ).toBeFalse()
+				variables.svc.clock.advance( 24 * static.HOUR + 10 * static.MINUTE )
+				var quiet            = TestSupport::fullHeartbeat()
+				quiet.requests.count = 40
+				beat( quiet )
+				ask()
+				var sent = facts( 2 )
+				expect( sent.sameHourYesterday.totals.requests ).toBe( 120 )
+				expect( sent.sameHourYesterday.topRoutes[ 1 ].route ).toBe( "GET /api/feeds/:id" )
+				expect( sent.lastHourTotals.requests ).toBe( 40 )
+			} )
+
+			it( "sends the hour before the last deploy beside the time since", () => {
+				beat()
+				variables.svc.clock.advance( 10 * static.MINUTE )
+				TestSupport::ingest( variables.app, "/register", registration( "0.5.0", "2026-12-03T20:10:00Z" ) )
+				variables.svc.clock.advance( 5 * static.MINUTE )
+				var slow            = TestSupport::fullHeartbeat()
+				slow.requests.p95Ms = 900
+				beat( slow )
+				ask()
+				var compared = facts().beforeLastDeploy
+				expect( compared.deployMinutesAgo ).toBe( 5 )
+				expect( compared.hourBefore.totals.p95Ms ).toBe( 62 )
+				expect( compared.since.totals.p95Ms ).toBe( 900 )
+				expect( compared.since.totals.heartbeats ).toBe( 1 )
+			} )
+
+			it( "gives the model one route's history when it asks, then takes its diagnosis", () => {
+				beat()
+				variables.svc.clock.advance( 2 * static.HOUR )
+				beat()
+				variables.model.replies( [ '{"need":[{"tool":"routeHistory","route":"GET /api/feeds/:id","hours":6},{"tool":"rm -rf"}]}' ] )
+				ask()
+				expect( variables.model.getAsked().len() ).toBe( 2 )
+				expect( facts().canAsk ).toInclude( "routeHistory" )
+				var more = jsonDeserialize( asked( 2 ).prompt.listLast( char( 10 ) ) )
+				expect( more.len() ).toBe( 1 )
+				expect( more[ 1 ].route ).toBe( "GET /api/feeds/:id" )
+				expect( more[ 1 ].result.map( ( point ) => point.count ) ).toBe( [ 100, 100 ] )
+				expect( more[ 1 ].result[ 1 ].minutesAgo ).toBeGTE( 120 )
+				expect( page().diagnosis.overview ).toBe( "One route is slow." )
+			} )
+
+			it( "asks the agent for a thread dump when the model wants one, and hands it over", () => {
+				beat()
+				var app  = variables.app
+				var sent = []
+				useModel( variables.model, ( ms ) => {
+					var body = TestSupport::fullHeartbeat()
+					if ( sent.len() ) {
+						body.threadDump = { takenAt: "2026-12-03T20:01:00Z", threadCount: 2, truncated: false, text: '"main" RUNNABLE at services.Db.query' }
+					}
+					sent.append( TestSupport::ingest( app, "/heartbeat", body ) )
+				} )
+				variables.session = TestSupport::login( variables.app )
+				variables.model.replies( [ '{"need":[{"tool":"threadDump"}]}' ] )
+				ask()
+				expect( sent[ 1 ].statusCode ).toBe( 200 )
+				expect( sent[ 1 ].json() ).toBe( { requests: [ "threadDump" ] } )
+				expect( sent[ 2 ].statusCode ).toBe( 204 )
+				expect( facts().canAsk ).toInclude( "threadDump" )
+				var more = jsonDeserialize( asked( 2 ).prompt.listLast( char( 10 ) ) )
+				expect( more[ 1 ].result.text ).toInclude( "services.Db.query" )
+				expect( more[ 1 ].result.threadCount ).toBe( 2 )
+				expect( page().diagnosis.overview ).toBe( "One route is slow." )
+			} )
+
+			it( "tells the model a thread dump can't be had from an old agent or one that sends none", () => {
+				beat()
+				variables.model.replies( [ '{"need":[{"tool":"threadDump"}]}' ] )
+				ask()
+				expect( asked( 2 ).prompt ).toInclude( "sent none in time" )
+				TestSupport::ingest( variables.app, "/register", registration( "0.4.0" ) )
+				variables.model.replies( [ '{"need":[{"tool":"threadDump"}]}' ] )
+				ask()
+				expect( facts( 3 ).canAsk ).notToInclude( "threadDump" )
+				expect( asked( 4 ).prompt ).toInclude( "agent can't send one" )
+			} )
+
+			it( "stops answering requests for more after two rounds", () => {
+				beat()
+				variables.model.reply( '{"need":[{"tool":"history","hours":24}]}' )
+				ask()
+				expect( variables.model.getAsked().len() ).toBe( 3 )
+				expect( asked( 3 ).prompt ).toInclude( "That is all there is" )
+				expect( page().diagnosisError ).toInclude( "not in a form the collector can read" )
+				expect( page().keyExists( "diagnosis" ) ).toBeFalse()
+			} )
+
+			it( "remembers what a person said about a finding, and tells the model next time", () => {
+				beat()
+				ask()
+				var first = page().diagnosis
+				var path  = "/servers/#variables.serverId#/diagnoses/#first.id#/findings"
+				expect( post( path & "/2", { verdict: "wrong" } ).statusCode ).toBe( 200 )
+				expect( post( path & "/1", { verdict: "fixed" } ).json().findings[ 1 ].verdict ).toBe( "fixed" )
+				expect( page().diagnosis.findings[ 2 ].verdict ).toBe( "wrong" )
+				variables.svc.clock.advance( 2 * static.HOUR )
+				variables.model.reply( static.CLEAN )
+				ask()
+				var told = facts( 2 ).earlierFindings
+				expect( told.map( ( f ) => f.issue & "=" & ( f.ownerSaid ?: "" ) ) ).toBe( [ "Slow reports=fixed", "Heap climbing=wrong" ] )
+				expect( told[ 1 ].hoursAgo ).toBe( 2 )
+				expect( page().earlierDiagnoses[ 1 ].findings[ 2 ].verdict ).toBe( "wrong" )
+
+				// taken back, refused when it isn't a verdict, and 404 for what isn't there
+				expect( post( path & "/2", { verdict: "" } ).json().findings[ 2 ].keyExists( "verdict" ) ).toBeFalse()
+				expect( post( path & "/2", { verdict: "silly" } ).statusCode ).toBe( 400 )
+				expect( post( path & "/9", { verdict: "wrong" } ).statusCode ).toBe( 404 )
+				expect( post( "/servers/#variables.serverId#/diagnoses/999999/findings/1", { verdict: "wrong" } ).statusCode ).toBe( 404 )
+				expect( variables.app.inject( { method: "POST", url: "/api/ui" & path & "/1", body: { verdict: "wrong" } } ).statusCode ).toBeIn( [ 401, 403 ] )
+			} )
+
+			it( "keeps twenty diagnoses for a server and no more", () => {
+				beat()
+				for ( var n = 1; n <= 22; n++ ) {
+					variables.svc.diagnoser.diagnose( variables.serverId )
+				}
+				expect( variables.svc.db.rows( "SELECT Id FROM Diagnoses" ).len() ).toBe( 20 )
+				expect( page().earlierDiagnoses.len() ).toBe( 5 )
+			} )
+
+			it( "takes a thread dump a person asks for, and shows it", () => {
+				beat()
+				expect( page().canThreadDump ).toBeTrue()
+				expect( page().keyExists( "threadDump" ) ).toBeFalse()
+				expect( fetch( "/servers/#variables.serverId#/thread-dump" ).statusCode ).toBe( 404 )
+				var wanted = post( "/servers/#variables.serverId#/thread-dump" )
+				expect( wanted.statusCode ).toBe( 202 )
+				expect( wanted.json().waiting ).toBeTrue()
+				expect( beat().json() ).toBe( { requests: [ "threadDump" ] } )
+				var body        = TestSupport::fullHeartbeat()
+				body.threadDump = { takenAt: "2026-12-03T20:01:00Z", threadCount: 41, truncated: true, text: '"main" RUNNABLE' }
+				expect( beat( body ).statusCode ).toBe( 204 )
+				var shown = page().threadDump
+				expect( shown.waiting ).toBeFalse()
+				expect( shown.threadCount ).toBe( 41 )
+				expect( shown.truncated ).toBeTrue()
+				var dump = fetch( "/servers/#variables.serverId#/thread-dump" ).json()
+				expect( dump.text ).toBe( '"main" RUNNABLE' )
+
+				// one nobody asked for is dropped
+				body.threadDump.text = "unasked"
+				beat( body )
+				expect( fetch( "/servers/#variables.serverId#/thread-dump" ).json().text ).toBe( '"main" RUNNABLE' )
+			} )
+
+			it( "stops asking an agent that never sends one, and asks none of an old agent", () => {
+				beat()
+				post( "/servers/#variables.serverId#/thread-dump" )
+				variables.svc.clock.advance( 11 * static.MINUTE )
+				expect( beat().statusCode ).toBe( 204 )
+				expect( page().threadDump.waiting ).toBeFalse()
+				TestSupport::ingest( variables.app, "/register", registration( "0.4.0" ) )
+				expect( post( "/servers/#variables.serverId#/thread-dump" ).statusCode ).toBe( 409 )
+				expect( page().keyExists( "canThreadDump" ) ).toBeFalse()
+				expect( post( "/servers/00000000-0000-0000-0000-000000000000/thread-dump" ).statusCode ).toBe( 404 )
+			} )
+
+			it( "diagnoses a server a quarter of an hour after it deploys, once, and sends what it finds", () => {
+				beat()
+				TestSupport::ingest( variables.app, "/register", registration( "0.5.0", "2026-12-03T20:10:00Z" ) )
+				variables.svc.clock.advance( 14 * static.MINUTE )
+				beat()
+				expect( variables.svc.auto.afterDeploys() ).toBe( [] )
+				variables.svc.clock.advance( 2 * static.MINUTE )
+				expect( variables.svc.auto.afterDeploys() ).toBe( [ variables.serverId ] )
+				expect( variables.svc.auto.afterDeploys() ).toBe( [] )
+				expect( page().diagnosis.reason ).toBe( "deploy" )
+				expect( variables.sender.events() ).toBe( [ "diagnosis.ready" ] )
+				var told = variables.sender.getSent()[ 1 ]
+				expect( told.text ).toInclude( "after its deploy: One route is slow." )
+				expect( told.text ).toInclude( "- Slow reports: Index feeds.id." )
+				expect( told.link ).toBe( "https://monitor.example/servers/#variables.serverId#" )
+				expect( told.diagnosis.findings.len() ).toBe( 2 )
+			} )
+
+			it( "diagnoses on a bad-news alert, once an hour per server, and says nothing of a clean one", () => {
+				beat()
+				variables.model.reply( static.CLEAN )
+				var alerts = [
+					{ event: "server.recovered", server: { id: variables.serverId } },
+					{ event: "threshold.exceeded", server: { id: variables.serverId } },
+					{ event: "check.failing", server: { id: variables.serverId } },
+					{ event: "errors.new" }
+				]
+				expect( variables.svc.auto.afterAlerts( alerts ) ).toBe( [ variables.serverId ] )
+				expect( variables.model.getAsked().len() ).toBe( 1 )
+				expect( page().diagnosis.reason ).toBe( "alert" )
+				expect( variables.sender.getSent() ).toBeEmpty()
+				expect( variables.svc.auto.afterAlerts( alerts ) ).toBe( [] )
+				variables.svc.clock.advance( static.HOUR + static.MINUTE )
+				expect( variables.svc.auto.afterAlerts( alerts ) ).toBe( [ variables.serverId ] )
+			} )
+
+			it( "stops at its day's limit, never throws, and does nothing while switched off", () => {
+				beat()
+				var alerts = [ { event: "server.lost", server: { id: variables.serverId } } ]
+				for ( var n = 1; n <= 3; n++ ) {
+					expect( variables.svc.auto.afterAlerts( alerts ).len() ).toBe( 1 )
+					variables.svc.clock.advance( static.HOUR + static.MINUTE )
+				}
+				expect( variables.svc.auto.afterAlerts( alerts ) ).toBe( [] )
+				variables.svc.clock.advance( 24 * static.HOUR )
+				variables.model.fail( true )
+				expect( variables.svc.auto.afterAlerts( alerts ).len() ).toBe( 1 )
+				expect( variables.svc.auto.afterAlerts( [ { event: "server.lost", server: { id: "00000000-0000-0000-0000-000000000000" } } ] ) ).toBe( [] )
+
+				var off = new AutoDiagnosis( variables.svc.db, variables.svc.diagnoser, variables.svc.jobs, variables.svc.clock, variables.sender, false )
+				variables.svc.clock.advance( 24 * static.HOUR )
+				expect( off.afterAlerts( alerts ) ).toBe( [] )
+				expect( off.afterDeploys() ).toBe( [] )
+				expect( TestSupport::services().auto.enabled() ).toBeFalse()
+			} )
+
+			it( "tells the model what surrounded an error: the deploy before it, other servers with it, and those minutes", () => {
+				var other = "0b7a2d44-1c7f-4a8e-b0a3-5f2f6d1e9c21"
+				TestSupport::ingest( variables.app, "/register", registration( "0.5.0", "2026-12-03T19:00:00Z", other, "feedhouse-worker" ) )
+				var elsewhere    = TestSupport::heartbeat( other, [ TestSupport::error() ] )
+				TestSupport::ingest( variables.app, "/heartbeat", elsewhere )
+				beat()
+				variables.svc.clock.advance( 20 * static.MINUTE )
+				TestSupport::ingest( variables.app, "/register", registration( "0.5.0", "2026-12-03T20:20:00Z" ) )
+				variables.svc.clock.advance( 3 * static.MINUTE )
+				var failing     = TestSupport::fullHeartbeat()
+				failing.errors  = [ TestSupport::error( occurredAt = "2026-12-03T20:23:00Z" ) ]
+				failing.queries.errorCount = 4
+				failing.queries.failed     = [ { sql: "SELECT * FROM feeds", datasource: "main", durationMs: 8, message: "Connection refused", occurredAt: "2026-12-03T20:23:00Z" } ]
+				beat( failing )
+				variables.svc.clock.advance( 2 * static.MINUTE )
+				var groupId = variables.svc.db.row( "SELECT Id FROM ErrorGroups WHERE ServerId = ?", [ variables.serverId ] ).Id
+				variables.model.reply( '{"summary":"s","cause":"c","nextStep":"n"}' )
+				expect( post( "/errors/#groupId#/explanation" ).statusCode ).toBe( 202 )
+				var around = jsonDeserialize( asked().prompt.listRest( char( 10 ) ) ).surroundings
+				expect( asked().system ).toInclude( "deployBeforeFirstSeen" )
+				expect( around.firstSeenMinutesAgo ).toBe( 2 )
+				expect( around.deployBeforeFirstSeen.minutesBefore ).toBe( 3 )
+				expect( around.sameErrorOnOtherServers.len() ).toBe( 1 )
+				expect( around.sameErrorOnOtherServers[ 1 ].server ).toBe( "feedhouse-worker" )
+				expect( around.tenMinutesAroundLastSeen.totals.queryErrorCount ).toBe( 4 )
+				expect( around.tenMinutesAroundLastSeen.failedQueries[ 1 ].message ).toBe( "Connection refused" )
+			} )
+
+		} )
+	}
+
+}

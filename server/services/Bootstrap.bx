@@ -62,6 +62,24 @@ class {
 				heapPercent   : thresholdOf( setting( "MONITOR_ALERT_HEAP_PERCENT", "" ) ),
 				p95Ms         : thresholdOf( setting( "MONITOR_ALERT_P95_MS", "" ) ),
 				inFlightSec   : thresholdOf( setting( "MONITOR_ALERT_INFLIGHT_SEC", "" ) )
+			},
+			// explaining errors with a model, through bx-ai: off unless provider and model are both set
+			ai : {
+				provider   : lcase( setting( "MONITOR_AI_PROVIDER", "" ) ),
+				model      : setting( "MONITOR_AI_MODEL", "" ),
+				// the provider's base address when it isn't the usual one (an Ollama on another host)
+				url        : setting( "MONITOR_AI_URL", "" ),
+				key        : setting( "MONITOR_AI_KEY", "" ),
+				timeoutSec : int( setting( "MONITOR_AI_TIMEOUT_SEC", 60 ) ),
+				// explanations and diagnoses a person may start in an hour, all together
+				maxPerHour : int( val( setting( "MONITOR_AI_MAX_PER_HOUR", 30 ) ) ),
+				// passwords, keys, tokens and email addresses are blanked before anything is sent
+				redact     : ![ "false", "0", "no", "off" ].contains( lcase( setting( "MONITOR_AI_REDACT", "true" ) ) ),
+				// a model's note on bad-news alerts: sends server data unasked, so it is not on just because a model is set
+				alertSummaries : [ "true", "1", "yes", "on" ].contains( lcase( setting( "MONITOR_AI_ALERT_SUMMARIES", "false" ) ) ),
+				// a diagnosis after each deploy and with bad-news alerts: also unasked, so also its own switch, with a day's limit
+				autoDiagnose   : [ "true", "1", "yes", "on" ].contains( lcase( setting( "MONITOR_AI_AUTO_DIAGNOSE", "false" ) ) ),
+				autoMaxPerDay  : int( val( setting( "MONITOR_AI_AUTO_MAX_PER_DAY", 12 ) ) )
 			}
 		}
 		for ( var section in arguments.overrides ) {
@@ -114,6 +132,21 @@ class {
 		if ( s.alerts.inFlightSec < 0 ) {
 			issues.append( "MONITOR_ALERT_INFLIGHT_SEC must be a number of seconds above 0, or left empty for no alert on long requests." )
 		}
+		if ( len( s.ai.provider ) != 0 && !len( s.ai.model ) || !len( s.ai.provider ) && len( s.ai.model ) != 0 ) {
+			issues.append( "MONITOR_AI_PROVIDER and MONITOR_AI_MODEL go together: set both to have errors explained, or neither." )
+		}
+		if ( ( s.ai.alertSummaries ?: false ) && !( len( s.ai.provider ) && len( s.ai.model ) ) ) {
+			issues.append( "MONITOR_AI_ALERT_SUMMARIES needs a model: set MONITOR_AI_PROVIDER and MONITOR_AI_MODEL, or turn it off." )
+		}
+		if ( ( s.ai.autoDiagnose ?: false ) && !( len( s.ai.provider ) && len( s.ai.model ) ) ) {
+			issues.append( "MONITOR_AI_AUTO_DIAGNOSE needs a model: set MONITOR_AI_PROVIDER and MONITOR_AI_MODEL, or turn it off." )
+		}
+		if ( ( s.ai.maxPerHour ?: 30 ) < 1 || ( s.ai.maxPerHour ?: 30 ) > 10000 ) {
+			issues.append( "MONITOR_AI_MAX_PER_HOUR must be between 1 and 10000." )
+		}
+		if ( s.ai.timeoutSec < 5 || s.ai.timeoutSec > 600 ) {
+			issues.append( "MONITOR_AI_TIMEOUT_SEC must be between 5 and 600." )
+		}
 		return issues
 	}
 
@@ -139,6 +172,11 @@ class {
 		var sessions   = new SessionStore( db, clock )
 		var keys       = new ApiKeyStore( db, clock )
 		var webhook    = new WebhookSender( s.alerts.webhookUrl, s.alerts.webhookFormat )
+		var model      = new ModelClient( s.ai )
+		var changes    = new ChangeFeed()
+		var jobs       = new ModelJobs( db, clock, s.ai.maxPerHour ?: 30 )
+		var dumps      = new ThreadDumps( db, clock )
+		var diagnoser  = new Diagnoser( db, servers, heartbeats, errors, model, clock, jobs, changes, "", dumps )
 
 		return {
 			settings   : s,
@@ -150,14 +188,21 @@ class {
 			servers    : servers,
 			heartbeats : heartbeats,
 			errors     : errors,
-			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec ),
+			ingest     : new Ingest( servers, heartbeats, errors, db, clock, s.ingest.heartbeatIntervalSec, dumps ),
+			dumps      : dumps,
 			retention  : new Retention( heartbeats, servers, errors, sessions, clock, s.retention.heartbeatDays, s.retention.errorDays ),
 			keys       : keys,
-			changes    : new ChangeFeed(),
+			changes    : changes,
 			webhook    : webhook,
+			model      : model,
+			jobs       : jobs,
+			explainer  : new Explainer( errors, servers, model, clock, jobs, changes, "", heartbeats ),
+			diagnoser  : diagnoser,
+			auto       : new AutoDiagnosis( db, diagnoser, jobs, clock, webhook, s.ai.autoDiagnose ?: false, s.ai.autoMaxPerDay ?: 12, s.alerts.publicUrl ),
 			alerts     : new Alerts(
 				db, servers, clock, webhook, s.alerts.publicUrl, ( 300 + s.ingest.heartbeatIntervalSec ) * 1000,
-				{ heapPercent: s.alerts.heapPercent, p95Ms: s.alerts.p95Ms, inFlightSec: s.alerts.inFlightSec }
+				{ heapPercent: s.alerts.heapPercent, p95Ms: s.alerts.p95Ms, inFlightSec: s.alerts.inFlightSec },
+				new IncidentSummary( db, servers, model, s.ai.alertSummaries ?: false )
 			)
 		}
 	}
