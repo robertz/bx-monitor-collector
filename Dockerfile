@@ -90,7 +90,7 @@ CMD ["./start.sh"]
 
 # TestBox, installed from server/box.json as `box install` does locally.
 # Pinned so a rebuild doesn't change CommandBox underneath.
-FROM ortussolutions/commandbox:jdk21-alpine-3.24.0 AS testbox
+FROM ortussolutions/commandbox:jdk21-alpine-3.25.0 AS testbox
 WORKDIR /deps
 COPY server/box.json ./
 RUN box install && rm -rf testbox/tests testbox/bx/tests
